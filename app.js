@@ -45,7 +45,7 @@ function tidy(p) {
   if (!p || !p.data || p.data.v !== 2 || !list(p.data.groups).length) return null;
   const d = p.data;
   d.players = list(d.players); d.groups = list(d.groups);
-  for (const x of d.players) x.chars = list(x.chars).map(String);
+  for (const x of d.players) { x.chars = list(x.chars).map(String); if (x.rows) x.rows = list(x.rows).map(q => ({ name: String(q.name), spells: list(q.spells) })); }
   for (const g of d.groups) {
     g.bosses = list(g.bosses);
     for (const b of g.bosses) {
@@ -141,8 +141,9 @@ const makeName = (v, c) => { const n = v.replace(/-.*/, "").replace(/[\s|;^~`+=(
 
 /* ------------------------------------------------------------------ spells: names and icons from Wowhead */
 const ICONS = "https://wow.zamimg.com/images/wow/icons/large/", known = mem.get("spells", {}), asked = {};
-const spellName = id => plan?.spells[id] || known[id]?.[1] || (id ? "Spell " + id : "");
-const iconUrl = id => ICONS + (known[id]?.[0] || "inv_misc_questionmark") + ".jpg";
+const listed = {}; for (const l of Object.values(CDS)) for (const [id, , , n, ic] of l) listed[id] = [ic, n];
+const spellName = id => plan?.spells[id] || known[id]?.[1] || listed[id]?.[1] || (id ? "Spell " + id : "");
+const iconUrl = id => ICONS + (known[id]?.[0] || listed[id]?.[0] || "inv_misc_questionmark") + ".jpg";
 function spellImg(id, cl = "") {
   if (id > 0 && !known[id]) ask(id);
   return `<img alt="" class="${cl}" data-sp="${+id || 0}" src="${iconUrl(id)}" draggable="false">`;
@@ -162,7 +163,6 @@ const classImg = c => `<img alt="" src="${ICONS}classicon_${CLASSES[c][0].toLowe
 const time = t => { const s = Math.floor(Math.abs(t) + .5); return (t < 0 ? "-" : "") + Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
 const parseTime = s => { const m = /^\s*(\d+):(\d+(?:\.\d+)?)\s*$/.exec(s); return m ? +m[1] * 60 + +m[2] : String(s).trim() !== "" && isFinite(s) ? +s : null; };
 const parseTimes = s => s.split(/[\s,]+/).map(parseTime).filter(t => t != null && t >= 0).sort((a, b) => a - b);
-const snap = t => Math.max(0, Math.round(t * 2) / 2);
 const phName = p => "P" + p;
 
 // Boss casts here are the ones the plan uses, sent along by the addon, and the ones added by hand.
@@ -211,17 +211,47 @@ function castOf(e, tl) {
   for (const a of tl.abilities) if (a.ph === e.ph) for (const c of a.casts) { const g = Math.abs(c.t - e.t); if (g < gap) { best = { a, c }; gap = g; } }
   return best;
 }
-// The same rules as ns.MoveEvent and ns.SwitchEvent in the addon.
+// The same rules as in the addon: whole seconds, and a change in one player's row is only for that player.
+const second = (tl, t) => { const [ph, at] = phaseAt(tl, Math.max(0, Math.round(t))); return [ph, Math.round(at * 100) / 100]; };
 function moveEvent(e, tl, time) {
-  const on = e.on; [e.ph, e.t] = phaseAt(tl, time); e.t = snap(e.t); if (!on) return;
+  const on = e.on; [e.ph, e.t] = second(tl, time); if (!on) return;
   const c = castOf(e, tl), gap = c && c.a.ph === e.ph ? Math.abs(c.c.t - e.t) : Infinity; if (gap <= 5) return;
   delete e.on; if (gap <= 30 && !castOf(e, tl)) e.on = on;
 }
-function switchEvent(b, e, name, on) {
-  if (!e.off === on) return e;
-  if (e.names.length > 1) { const own = { ...copy(e), names: [name] }; e.names = e.names.filter(n => key(n) !== key(name)); b.events.splice(b.events.indexOf(e) + 1, 0, own); e = own; }
-  if (on) delete e.off; else e.off = true;
-  return e;
+function ownEvent(b, e, name) {
+  if (e.names.length < 2) return e;
+  const own = { ...copy(e), names: [name] }; e.names = e.names.filter(n => key(n) !== key(name)); b.events.splice(b.events.indexOf(e) + 1, 0, own); return own;
+}
+function switchEvent(b, e, name, on) { if (!e.off === on) return e; e = ownEvent(b, e, name); if (on) delete e.off; else e.off = true; return e; }
+const eventsOf = (b, name) => b.events.filter(e => e.names.some(n => key(n) === key(name)));
+const cdLen = (id, e) => e?.cd || cdOf[id];
+// Reminder options are kept the way NSRT writes them: "TTS:true;dur:5".
+const getField = (x, k) => { for (const p of (x || "").split(";")) { const m = /^\s*([A-Za-z]+):(.*)$/.exec(p); if (m && m[1] === k) return m[2]; } };
+function setField(x, k, v) {
+  const out = []; let done = false;
+  for (const p of (x || "").split(";").filter(Boolean)) { const m = /^\s*([A-Za-z]+):/.exec(p); if (m?.[1] !== k) out.push(p); else if (v && !done) { out.push(k + ":" + v); done = true; } }
+  if (v && !done) out.push(k + ":" + v); return out.join(";");
+}
+// Marks uses of one spell, sorted by time, that come before it is ready.
+function markEarly(uses) {
+  let left, next;
+  for (const u of uses) {
+    const e = u.e; u.cd = e.spell && cdLen(e.spell, e); if (!u.cd || u.over || e.off) continue;
+    const most = e.ch || 1; left = next == null ? most : Math.min(left, most);
+    while (left < most && next <= u.at) { left++; next += u.cd; }
+    if (!left) u.early = true; else { if (left === most) next = u.at + u.cd; left--; }
+  }
+}
+// Spells picked for a character, so their line is there before anything is planned. 0 = text reminders.
+const picked = name => person(name)?.rows?.find(r => key(r.name) === key(name))?.spells || [];
+function pickSpell(name, id, on) {
+  const p = person(name); if (!p) return false;
+  change(() => {
+    p.rows ||= []; let r = p.rows.find(r => key(r.name) === key(name)); if (!r) p.rows.push(r = { name: nm(name), spells: [] });
+    if (on) r.spells.includes(id) || r.spells.push(id); else r.spells = r.spells.filter(x => x !== id);
+    p.rows = p.rows.filter(r => r.spells.length); if (!p.rows.length) delete p.rows;
+  }, [], true);
+  return true;
 }
 const makeLink = (a, n) => ({ spell: a.spell, name: a.name, ph: a.ph, n, at: n ? a.casts.filter(c => c.n === n).map(c => c.t) : a.casts.map(c => c.t) });
 const hasLink = (l, a, n) => (l.links || []).findIndex(k => same(k, a) && k.n === n);
@@ -685,9 +715,16 @@ const toolObject = t => t.a === "dmark" ? { k: "mark", n: +t.n, s: 60 } : t.a ==
 /* ------------------------------------------------------------------ Timeline tab */
 const view = { zoom: 1, off: 0 }; let T = null; // T: what is on screen
 const cdOf = {}; for (const l of Object.values(CDS)) for (const [id, cd] of l) cdOf[id] = cd;
-const addEvent = (b, ph, t, n, spell, text, on) => change(() => b.events.push({ t: snap(t), ph, names: [n], ...(spell ? { spell } : {}), ...(text ? { text } : {}), ...(on ? { on } : {}) }));
-const cooldownSub = (b, done) => b.roster.length ? sorted(b.roster).map(n => SUB(cname(n), () => [...(CDS[CLASSES[cls(n)]?.[0]] || []).map(([id]) => { spellImg(id); return B1(`${spellImg(id, "ic")} ${esc(spellName(id))}`, () => done(n, id)); }), "-",
-  B1("Other spell, by ID", () => prompt1("Spell ID", "", v => +v > 0 && done(n, +v), "The number in the spell's Wowhead address.")), B1("Text only", () => prompt1("Reminder text", "", v => v && done(n, null, v)))])) : [{ title: "Put players on this boss first" }];
+const KINDS = [["heal", "Healing"], ["raid", "Raid defense"], ["ext", "On other players"], ["move", "Movement"], ["util", "Utility"], ["self", "Own defense"]];
+const classSpells = n => CDS[CLASSES[cls(n)]?.[0]] || [];
+const addEvent = (b, at, n, spell, text, on) => change(() => { const [ph, t] = second(timeline(b), at); b.events.push({ t, ph, names: [n], ...(spell ? { spell } : {}), ...(text ? { text } : {}), ...(on ? { on } : {}) }); });
+function spellSub(b, n, done) {
+  const it = id => B1(`${spellImg(id, "ic")} ${esc(spellName(id))}`, () => done(n, id));
+  const own = [...new Set([...eventsOf(b, n).map(e => e.spell || 0), ...picked(n)])].filter(Boolean), rest = classSpells(n).filter(s => !own.includes(s[0])), more = s => s[2] === "util" || s[2] === "self";
+  return [...own.map(it), own.length > 0 && "-", ...rest.filter(s => !more(s)).map(s => it(s[0])), rest.some(more) && SUB("Utility and own defense", () => rest.filter(more).map(s => it(s[0]))), "-",
+    B1("Other spell, by ID", () => prompt1("Spell ID", "", v => +v > 0 && done(n, +v), "The number in the spell's Wowhead address.")), B1("Text only", () => prompt1("Reminder text", "", v => v && done(n, null, v)))];
+}
+const cooldownSub = (b, done) => b.roster.length ? sorted(b.roster).map(n => SUB(cname(n), () => spellSub(b, n, done))) : [{ title: "Put players on this boss first" }];
 const ref = (a, n) => ({ spell: a.spell, name: a.name, ph: a.ph, n });
 function castMenu(b, a, c) {
   const go = m => { newFromCast(b, a, m); tab = "boss"; render(); }, cu = a.custom, tl = timeline(b);
@@ -695,21 +732,90 @@ function castMenu(b, a, c) {
   return [{ title: `${esc(a.name)} ${c.n}, ${phName(a.ph)} ${time(c.t)}` }, B1("Assign players to this cast", () => go(c.n)), ...(a.casts.length > 1 ? [B1("Assign players to every cast", () => go(0)), B1("Assign different players to each cast", () => go("each"))] : []),
     SUB("Link an assignment you already have", () => b.sections.filter(s => s.lines?.length).map(s => SUB(esc((s.phase ? s.phase + ": " : "") + s.title), () => s.lines.map((l, i) => CHK(`${esc(l.label || "Row " + (i + 1))} <span class="dim">${esc(l.names.slice(0, 3).map(nm).join(", "))}</span>`, () => hasLink(l, a, c.n) >= 0, () => change(() => toggleLink(l, a, c.n))))))),
     ...(here.length ? [SUB("Cooldowns on this cast", () => here.map(h => CHK(`${h.e.spell ? spellImg(h.e.spell, "ic") : ""} ${esc(h.e.text || spellName(h.e.spell) || "Reminder")} ${cname(h.n)}`, () => !h.e.off, () => change(() => { h.e = switchEvent(b, h.e, h.n, !!h.e.off); }))))] : []),
-    SUB("Add a cooldown here", () => cooldownSub(b, (n, sp, tx) => addEvent(b, a.ph, c.t, n, sp, tx, ref(a, c.n)))),
+    SUB("Add a cooldown here", () => cooldownSub(b, (n, sp, tx) => { let t = Math.round(fight(tl, a.ph, c.t).at); if (phaseAt(tl, t)[0] < a.ph) t++; addEvent(b, t, n, sp, tx, ref(a, c.n)); })),
     ...(cu ? ["-", B1("Change cast times", () => { const st = fight(timeline(b), a.ph, 0).at; prompt1("Cast times", cu.times.map(t => time(t + st)).join(" "), v => change(() => { cu.times = parseTimes(v).map(t => Math.max(0, t - st)); }), "Fight times as on the ruler, with spaces between."); }), RED("Remove this spell", () => change(() => b.custom.splice(b.custom.indexOf(cu), 1)))] : [])];
 }
-function eventMenu(b, e, name) {
-  const tl = timeline(b), on = castOf(e, tl), near = tl.abilities.flatMap(a => a.ph === e.ph ? a.casts.filter(c => Math.abs(c.t - e.t) <= 30).map(c => [a, c]) : []);
-  const mineAll = b.events.filter(x => x.names.some(n => key(n) === key(name))), any = mineAll.some(x => !x.off);
-  return [{ title: `${esc(e.text || spellName(e.spell) || "Reminder")} at ${phName(e.ph)} ${time(e.t)}` },
-    CHK("On", () => !e.off, () => change(() => { e = switchEvent(b, e, name, !!e.off); })),
-    B1(`Turn all of ${esc(nm(name))}'s cooldowns ${any ? "off" : "on"}`, () => change(() => mineAll.forEach(x => switchEvent(b, x, name, !any)))),
-    B1("Set time", () => prompt1("Fight time", time(fight(tl, e.ph, e.t).at), v => { const t = parseTime(v); if (t != null) change(() => moveEvent(e, tl, t)); }, "As on the ruler, for example 4:25.")),
-    B1("Reminder text", () => prompt1("What the reminder says", e.text, v => (v || e.spell) && change(() => { v ? e.text = v : delete e.text; }), "Empty = the spell's name.")),
-    SUB("Players", () => sorted(b.roster).map(n => { const i = () => e.names.findIndex(x => key(x) === key(n)); return CHK(cname(n), () => i() >= 0, () => { if (i() >= 0 && e.names.length === 1) return; change(() => { i() >= 0 ? e.names.splice(i(), 1) : e.names.push(n); }); }); })),
-    SUB(on ? `Line to ${esc(on.a.name)} ${on.c.n}` : "Line to a boss cast", () => [RAD("No line", () => !on, () => change(() => { e.on = false; })), ...near.map(([a, c]) => RAD(`${spellImg(a.spell, "ic")} ${esc(a.name)} ${c.n}, ${time(fight(tl, a.ph, c.t).at)}`, () => on?.a === a && on.c === c, () => change(() => { e.on = ref(a, c.n); })))]),
-    CHK("Show in Your jobs", () => e.job === true, () => change(() => { e.job ? delete e.job : e.job = true; })), B1(`Show all of ${esc(nm(name))}'s cooldowns in Your jobs`, () => change(() => b.events.forEach(x => { if (x.names.some(n => key(n) === key(name))) x.job = true; }))),
-    B1("Copy to another time", () => prompt1("Fight time", "", v => { const t = parseTime(v); if (t != null) change(() => { const c = copy(e); [c.ph, c.t] = phaseAt(tl, t); delete c.on; b.events.push(c); }); }, "As on the ruler, for example 4:25.")), RED("Delete", () => change(() => b.events.splice(b.events.indexOf(e), 1)))];
+const eventMenu = (b, e, name) => [{ title: `${esc(e.text || spellName(e.spell) || "Reminder")}, ${time(fight(timeline(b), e.ph, e.t).at)}` },
+  B1("Options", () => cooldownOptions(b, e, name)), RED("Delete", () => change(() => { e = ownEvent(b, e, name); b.events.splice(b.events.indexOf(e), 1); }))];
+function playerMenu(b, n) {
+  const own = eventsOf(b, n), any = own.some(e => !e.off), fold = on => { for (const h of document.querySelectorAll("#dn .ph1")) { const k = "cd:" + key(h.dataset.n); on ? folded[k] = 1 : delete folded[k]; } mem.set("folded", folded); render(); };
+  return [{ title: cname(n) }, edit && !isToken(n) && B1("Choose spells", () => spellWindow(n)), own.length > 0 && B1(any ? "Turn all off" : "Turn all on", () => change(() => own.forEach(e => switchEvent(b, e, n, !any)))),
+    "-", B1("Minimize every player", () => fold(true)), B1("Open every player", () => fold(false))];
+}
+// A player's spells. Lit ones have a line on the timeline.
+function spellWindow(name) {
+  const d = dialog(`<h2>${cname(name)} spells</h2><p class="dim small" data-h></p><div class="sw"></div><div class="bt"><button type="button" data-t>Text reminders</button><button type="button" data-o style="margin-right:auto">Other spell, by ID</button><button type="button" data-x>Close</button></div>`, true);
+  const hint = t => { d.$("[data-h]").textContent = t; }, HINT = "Click a spell to give it a line on the timeline, on every boss.";
+  const pick = id => {
+    const on = picked(name).includes(id); if (!on && eventsOf(B(), name).some(e => (e.spell || 0) === id)) return hint("Already planned on this boss, so its line shows until you delete those.");
+    if (!pickSpell(name, id, !on)) return hint(`Add ${nm(name)} on the Players tab first.`); draw();
+  };
+  const draw = () => {
+    const n = {}, on = picked(name); for (const e of eventsOf(B(), name)) n[e.spell || 0] = (n[e.spell || 0] || 0) + 1;
+    const all = classSpells(name), ids = new Set(all.map(s => s[0])), other = [...new Set([...Object.keys(n).map(Number), ...on])].filter(i => i && !ids.has(i));
+    hint(all.length ? HINT : "Set this character's class on the Players tab to see its spells. You can always add one by ID.");
+    const row = (t, l) => l.length ? `<span>${t}</span><div>${l.map(i => `<button type="button" class="${n[i] || on.includes(i) ? "y" : ""}" data-id="${i}" title="${esc(spellName(i))}${cdOf[i] ? `, cooldown ${time(cdOf[i])}` : ""}${n[i] ? `, ${n[i]} planned on this boss` : ""}" aria-pressed="${!!(n[i] || on.includes(i))}">${spellImg(i)}${n[i] ? `<b>${n[i]}</b>` : ""}</button>`).join("")}</div>` : "";
+    d.$(".sw").innerHTML = KINDS.map(([k, t]) => row(t, all.filter(s => s[2] === k).map(s => s[0]))).join("") + row("Other", other); d.$("[data-t]").className = n[0] || on.includes(0) ? "on" : "";
+  };
+  d.f.onsubmit = e => e.preventDefault(); d.f.onclick = e => { const s = e.target.closest("[data-id]"); if (s) pick(+s.dataset.id); };
+  d.$("[data-t]").onclick = () => pick(0); d.$("[data-o]").onclick = () => prompt1("Spell ID", "", async v => { const id = Math.floor(+v); if (!(id > 0) || picked(name).includes(id)) return; if (!known[id] && !listed[id]) await ask(id); pick(id); }, "The number in the spell's Wowhead address.");
+  draw();
+}
+const SOUNDS = "01,02,03,04,05,06,07,08,09,10,5seconds321,Adds,Beam,Blue,Bomb,Boss,Boss Buffed,Break,Charge,Clear,Collect,Debuff,Dispel,Done,DropPool,DropStar,East,Feather,Fire,Fixate,Frost,Fung,Gate,Go Light,Green,HealAbsorb,Hide,Interrupt,Large,Left,Light,Linked,Macro,MindControl,Moon,Move,Next,No Star,North,Obelisk,Orange,Orb,Pillar,Purple,Ranged,Red,Right,Root,Rune,RunOut,Safe,Shroom,Skull,Small,Soak,Solo,South,Spread,Stack,Suck,Targeted,Taunt,Void,West,Yellow".split(",");
+const TINTS = ["", "1 0.15 0.15 1", "0.15 1 0.15 1", "0.2 0.4 1 1", "1 1 0.2 1", "0 1 1 1", "0.65 0.15 1 1", "1 0.5 0 1", "1 0.4 0.7 1", "1 1 1 1", "0.7 0.4 0.15 1"];
+// Options of one cooldown. Nothing changes until Save.
+function cooldownOptions(b, e, name) {
+  const was = time(fight(timeline(b), e.ph, e.t).at), F = k => getField(e.x, k) || "", tts = F("TTS"), own = tts && tts !== "true" && tts !== "false", units = F("glowunit").split(/\s+/).filter(Boolean), lit = new Set(units.map(x => x.toLowerCase())), ros = sorted(b.roster);
+  const strangers = units.filter(x => !ros.some(n => key(n) === x.toLowerCase()));
+  const inp = (k, v, w) => `<input name="${k}" value="${esc(v ?? "")}" autocomplete="off" style="width:${w}">`, pickOne = (k, v, l) => l.map(([x, t]) => `<label class="pk"><input type="radio" name="${k}" value="${x}"${x === v ? " checked" : ""}><span>${t}</span></label>`).join("");
+  const tick = (k, t, on, val = "on") => `<label class="pk"><input type="checkbox" name="${k}" value="${esc(val)}"${on ? " checked" : ""}><span>${t}</span></label>`;
+  const d = dialog(`<h2>${e.spell ? spellImg(e.spell, "ic") : ""} ${esc(e.text || spellName(e.spell) || "Reminder")}, ${cname(name)}</h2><p class="dim small" data-h>Empty means the usual: the spell's own name and cooldown, and each raider's own settings.</p><div class="op">
+<b>Cooldown</b><div><i>Fight time</i>${inp("at", was, "58px")}<i>Cooldown</i>${inp("cd", cdLen(e.spell, e) ? time(cdLen(e.spell, e)) : "", "58px")}<i>Lasts</i>${inp("len", e.len ? time(e.len) : "", "58px")}<i>Charges</i>${inp("ch", e.ch || 1, "40px")}</div>
+<b>Text</b><div>${inp("text", e.text, "min(230px,100%)")}<i>Show spell ID</i>${inp("sid", e.sid, "90px")}</div>
+<b>Looks like</b><div>${pickOne("display", F("DisplayType"), [["", "Their setting"], ["Icon", "Icon"], ["Text", "Text"], ["Bar", "Bar"], ["Circle", "Circle"]])}</div>
+<b>Read out</b><div>${pickOne("tts", own ? "own" : tts, [["", "Their setting"], ["false", "No"], ["true", "The text"], ["own", "These words:"]])}${inp("say", own ? tts : "", "150px")}</div>
+<b>Timing</b><div><i>Shows for</i>${inp("dur", F("dur"), "44px")}<i>sec, read out</i>${inp("timer", F("TTSTimer"), "44px")}<i>sec before, count down from</i>${inp("count", F("countdown"), "44px")}</div>
+<b>Color</b><div>${[...TINTS, ...(F("colors") && !TINTS.includes(F("colors")) ? [F("colors")] : [])].map(c => `<label class="tint"><input type="radio" name="color" value="${esc(c)}"${c === F("colors") ? " checked" : ""}><span style="background:${c ? `rgb(${c.split(/\s+/).slice(0, 3).map(v => Math.round((+v || 0) * 255)).join()})` : "#1a1a1f"}" title="${c ? "" : "No color"}">${c ? "" : "-"}</span></label>`).join("")}</div>
+<b>Sound</b><div>${inp("sound", F("sound"), "170px")}<button type="button" data-snd>Northern Sky sounds</button></div>
+<b>Glow on</b><div class="gw">${ros.map(n => tick("glow", cname(n), lit.has(key(n)), nm(n))).join("")}</div>
+<b>Your jobs</b><div>${tick("job", "Show in Your jobs", e.job)}${tick("allJobs", "Same for all of this player's")}</div>
+</div>${e.spell ? `<div>${tick("same", `Use all of this, except time and text, for every ${esc(spellName(e.spell))} of ${esc(nm(name))}`)}</div>` : ""}<div class="bt"><button class="go" style="margin-right:auto">Save</button><button type="button" data-x>Cancel</button></div>`, true);
+  d.$("[data-snd]").onclick = ev => menu(...under(ev.target), SOUNDS.map(x => B1(x, () => { d.f.elements.sound.value = x; })));
+  d.f.onsubmit = ev => {
+    ev.preventDefault(); const v = new FormData(d.f), T1 = k => (v.get(k) || "").replace(/[|;]/g, "").trim(), sec = k => { const t = parseTime(T1(k)); return t > 0 ? t : undefined; }, bad = t => { d.$("[data-h]").innerHTML = `<span style="color:#ff9040">${t}</span>`; };
+    if (B() !== b || !b.events.includes(e)) return bad("This cooldown changed in the meantime. Close this and open it again.");
+    const text = T1("text"); if (!text && !e.spell) return bad("A reminder without a spell needs a text.");
+    const cd = sec("cd"), ch = clamp(Math.floor(+T1("ch") || 1), 1, 10), sid = Math.floor(+T1("sid")) || 0, glow = [...v.getAll("glow"), ...strangers], num = k => { const t = sec(k); return t ? String(+t.toFixed(2)) : ""; }, set = (o, k, x) => { if (x) o[k] = x; else delete o[k]; };
+    const fields = { DisplayType: T1("display"), TTS: T1("tts") === "own" ? T1("say") || "true" : T1("tts"), countdown: sec("count") ? String(Math.max(1, Math.floor(sec("count")))) : "", dur: num("dur"), TTSTimer: num("timer"), colors: T1("color"), sound: T1("sound"), glowunit: glow.join(" ") };
+    const apply = x => { set(x, "cd", cd !== cdOf[x.spell] && cd); set(x, "len", sec("len")); set(x, "ch", ch > 1 && ch); set(x, "sid", sid > 0 && sid !== x.spell && sid); let f = x.x; for (const k in fields) f = setField(f, k, fields[k]); set(x, "x", f); };
+    const tl = timeline(b), at = parseTime(T1("at")), job = v.has("job"), allJobs = v.has("allJobs"), same1 = v.has("same") && e.spell; d.close();
+    change(() => {
+      const x = ownEvent(b, e, name); set(x, "text", text); set(x, "job", job); if (at != null && time(at) !== was) moveEvent(x, tl, at); apply(x);
+      for (let o of eventsOf(b, name)) if (o !== x && (allJobs || same1 && o.spell === same1)) { o = ownEvent(b, o, name); if (allJobs) set(o, "job", job); if (same1 && o.spell === same1) apply(o); }
+    });
+  };
+}
+// Close-up around the time a cooldown is dragged to.
+const AROUND = 15; let zoomEl;
+function closeUp(e, name, at, isCopy, x, y) {
+  zoomEl?.remove(); zoomEl = null; if (!e) return;
+  const [ph, t] = phaseAt(T.tl, at), rows = [["Boss", []], ["Player", []], ["Others", []], ["Reminders", []]]; let last, next;
+  for (const c of T.casts) rows[0][1].push(c);
+  for (const u of T.uses) {
+    if (u.e === e && !isCopy) continue; const his = key(u.n) === key(name);
+    if (his && e.spell && u.e.spell === e.spell && !u.e.off) { if (u.at < at) last = Math.max(last ?? u.at, u.at); else if (u.at > at) next = Math.min(next ?? u.at, u.at); }
+    rows[!u.e.spell ? 3 : his ? 1 : 2][1].push({ at: u.at, spell: u.e.spell, edge: color(u.n), off: u.e.off });
+  }
+  rows[1][1].push({ at, spell: e.spell, edge: "#ffd100", main: 1 });
+  const W = Math.min(620, innerWidth - 8), L = 84, k = (W - L - 24) / (AROUND * 2), cd = e.spell && cdLen(e.spell, e), gap = (l, a, z) => `<span class="dim">${l}: </span>${a == null || z == null ? "-" : `<span${cd && z - a < cd && (e.ch || 1) === 1 ? ` style="color:#ff6060"` : ""}>${time(z - a)}</span>`}`;
+  let h = `<header><div>${gap("Since the last one", last, at)}</div><div><big>${time(at)}</big>${isCopy ? ` <span style="color:var(--me)">copy</span>` : ""}<br><span class="gold">${time(t)}</span> into ${phName(ph)}</div><div>${gap("Until the next one", at, next)}</div></header><div class="zr"><u style="left:${L + AROUND * k}px"></u>`;
+  for (const [title, l] of rows) {
+    const here = l.filter(i => Math.abs(i.at - at) <= AROUND).sort((p, q) => p.at - q.at || (q.main || 0) - (p.main || 0)); if (!here.length) continue; const ends = [];
+    const ics = here.map(i => { const px = L + (i.at - at + AROUND) * k; let v = 0; while (ends[v] != null && px - ends[v] < 30) v++; ends[v] = px; return `<div class="zi${i.off ? " off" : ""}" style="left:${px}px;top:${v * 40}px">${time(i.at)}<span style="border-color:${i.edge}">${i.spell ? spellImg(i.spell) : `<em>T</em>`}</span></div>`; }).join("");
+    h += `<section style="height:${ends.length * 40 + 4}px"><b>${title}</b>${ics}</section>`;
+  }
+  zoomEl = document.createElement("div"); zoomEl.id = "zoom"; zoomEl.style.width = W + "px"; zoomEl.innerHTML = h + "</div>"; layer.append(zoomEl);
+  const H = zoomEl.offsetHeight; zoomEl.style.left = clamp(x - L - AROUND * k, 4, innerWidth - W - 4) + "px"; zoomEl.style.top = (y + 26 + H < innerHeight - 4 ? y + 26 : Math.max(4, y - 26 - H)) + "px";
 }
 function movedTo(tl, i, t) { const by = t - tl.stops[i].at; return tl.stops.flatMap((p, j) => j >= i ? [{ ph: p.ph, at: p.at + by }] : p.moved ? [{ ph: p.ph, at: p.at }] : []); }
 function phaseMenu(b, i) {
@@ -719,78 +825,96 @@ function phaseMenu(b, i) {
 function timePage(b) {
   const at = group + ":" + b.enc; if (view.key !== at) Object.assign(view, { key: at, zoom: 1, off: 0, up: 0, down: 0 });
   const can = edit || canSave();
-  $("#main").innerHTML = `<div class="tl"><div class="bar"><p class="hint">${edit ? "Click a cooldown to turn it on or off. Drag it to move it. Drag a phase to where you expect it to start." : "Wheel over the boss casts: zoom. Wheel below: scroll. Drag: move along."} Boss casts nobody is assigned to only show in the game.</p>${edit ? `<button data-a="addcd">+ Cooldown</button><button data-a="addcast">+ Boss cast</button>` : ""}<button data-a="zoom" data-by="0.667" aria-label="Zoom out">-</button><button data-a="zoom" data-by="1.5" aria-label="Zoom in">+</button></div>
-<div class="ruler"><div class="lane" id="rl"></div></div><div class="pane" id="up"><div class="in"><div class="nms"></div><div class="clip" data-d="pan" data-m="lane"><div class="lane"></div></div></div></div><div id="div" data-d="split" title="Drag to resize"></div><div class="pane" id="dn"><div class="in"><div class="nms"></div><div class="clip" data-d="pan" data-m="lane"><div class="lane"></div></div></div></div><div id="hs" data-d="hs"><i></i></div></div>`;
+  $("#main").innerHTML = `<div class="tl"><div class="bar"><p class="hint">${edit ? "Cooldowns: click for on or off, drag to move, Alt-drag to copy, double-click a line for a new one. Click a name to pick spells." : "Wheel over the boss casts: zoom. Wheel below: scroll. Drag: move along."} Boss casts nobody is assigned to only show in the game.</p>${edit ? `<button data-a="addcd">+ Cooldown</button><button data-a="addcast">+ Boss cast</button>` : ""}<button data-a="zoom" data-by="0.667" aria-label="Zoom out">-</button><button data-a="zoom" data-by="1.5" aria-label="Zoom in">+</button></div>
+<div id="cross" hidden><span></span></div><div class="ruler"><div class="lane" id="rl"></div></div><div class="pane" id="up"><div class="in"><div class="nms"></div><div class="clip" data-d="pan" data-m="lane"><div class="lane"></div></div></div></div><div id="div" data-d="split" title="Drag to resize"></div><div class="pane" id="dn"><div class="in"><div class="nms"></div><div class="clip" data-d="pan" data-m="lane"><div class="lane"></div></div></div></div><div id="hs" data-d="hs"><i></i></div></div>`;
   for (const p of ["#up", "#dn"]) $(p).addEventListener("wheel", e => {
     const x = e.clientX - $(p + " .clip").getBoundingClientRect().left;
     if (e.shiftKey) { e.preventDefault(); pan(view.off + (e.deltaY || e.deltaX)); } else if (x >= 0 && (p === "#up" || e.ctrlKey)) { e.preventDefault(); zoom(Math.exp(-clamp(e.deltaY, -100, 100) * .0022), x); }
     else if (e.deltaX) pan(view.off + e.deltaX);
   }, { passive: false });
-  $("#up").onscroll = () => { view.up = $("#up").scrollTop; wires(); }; $("#dn").onscroll = () => { view.down = $("#dn").scrollTop; };
+  $("#up").onscroll = () => { view.up = $("#up").scrollTop; }; $("#dn").onscroll = () => { view.down = $("#dn").scrollTop; };
   drawTime(b, can); $("#up").scrollTop = view.up || 0; $("#dn").scrollTop = view.down || 0;
 }
 function drawTime(b = B(), can = edit || canSave(), length) {
-  const tl = timeline(b), W = $("#up .clip").clientWidth, len = length || tl.total, full = W * view.zoom, pps = full / len; view.off = clamp(view.off, 0, full - W);
-  T = { b, tl, W, len, full, pps, acts: [], wires: [] };
-  const act = o => T.acts.push(o) - 1, X = t => (t * pps).toFixed(1), links = new Map(), uses = new Map(), rows = [], kk = (a, n) => [a.spell, a.name, a.ph, n].join("^");
+  closeUp(); const tl = timeline(b), W = $("#up .clip").clientWidth, len = length || tl.total, full = W * view.zoom, pps = full / len; view.off = clamp(view.off, 0, full - W);
+  T = { b, tl, W, len, full, pps, acts: [], casts: [], uses: [], rows: [] };
+  const act = o => T.acts.push(o) - 1, X = t => (t * pps).toFixed(1), links = new Map(), uses = new Map(), lrows = [], kk = (a, n) => [a.spell, a.name, a.ph, n].join("^");
   for (const s of b.sections) for (const l of s.lines || []) {
     const here = [];
     for (const k of l.links || []) { const a = tl.abilities.find(x => same(k, x)); for (const c of a ? a.casts.filter(c => !k.n || c.n === k.n) : []) { const f = fight(tl, a.ph, c.t), id = kk(a, c.n); here.push({ ...f, a, c, id }); (links.get(id) || links.set(id, []).get(id)).push(`<span class="gold">${esc(s.title + (l.label ? " " + l.label : ""))}:</span> ${l.names.map(cname).join(", ") || "nobody yet"}`); } }
-    if (here.length) rows.push({ s, l, here: here.sort((x, y) => x.at - y.at) });
+    if (here.length) lrows.push({ s, l, here: here.sort((x, y) => x.at - y.at) });
   }
-  rows.sort((x, y) => x.here[0].at - y.here[0].at || x.l.id - y.l.id);
+  lrows.sort((x, y) => x.here[0].at - y.here[0].at || x.l.id - y.l.id);
   const castFor = new Map();
   for (const e of b.events) { const c = castOf(e, tl); if (!c) continue; const id = kk(c.a, c.c.n); castFor.set(e, { ...c, id }); (uses.get(id) || uses.set(id, []).get(id)).push(`${e.names.map(cname).join(", ")}: ${esc(e.text || spellName(e.spell) || "Reminder")}${e.off ? ` <span class="dim">(off)</span>` : ""}`); }
   const icon = (sp, f, y, edge, o, mv) => `<div class="ev${f.over ? " over" : ""}${o.e?.off ? " off" : ""}${mv ? " mv" : ""}" ${mv ? `data-a="ev" ` : ""}data-d="${mv ? "ev" : ""}" data-m="ev" data-t="${act(o)}" style="left:${X(f.at)}px;top:${y + 1}px;border-color:${edge}">${spellImg(sp)}</div>`;
   const OVER = `<span style="color:#ff9040">The phase has ended by then, so this won't happen</span>`, when = (f, ph) => `${time(f.at)} in the fight, ${phName(ph)}`, hint = t => can ? [`<span style="color:var(--me)">${t}</span>`] : [];
   const stripe = (i, y) => i % 2 ? `<i class="st" style="top:${y}px"></i>` : "";
   // Boss casts, one row per spell name.
-  const byName = new Map(), spot = new Map(); let up = "", upN = "", y = 0;
+  const byName = new Map(); let up = "", upN = "", y = 0;
   for (const a of tl.abilities) for (const c of a.casts) { const f = fight(tl, a.ph, c.t); (byName.get(a.name) || byName.set(a.name, []).get(a.name)).push({ a, c, ...f, id: kk(a, c.n) }); }
   [...byName].sort((x, z) => Math.min(...x[1].map(c => c.at)) - Math.min(...z[1].map(c => c.at)) || x[0].localeCompare(z[0])).forEach(([n, cs], i) => {
     up += stripe(i, y); upN += `<div>${spellImg(cs[0].a.spell, "ic")} ${esc(n)}</div>`;
     for (const c of cs) {
-      const col = c.a.color?.length === 3 ? `rgb(${c.a.color.map(v => Math.round(v * 255)).join()})` : "#b3b3b3", edge = links.has(c.id) ? "#40ff66" : col; spot.set(c.id, { x: c.at * pps, y, edge });
+      const col = c.a.color?.length === 3 ? `rgb(${c.a.color.map(v => Math.round(v * 255)).join()})` : "#b3b3b3", edge = links.has(c.id) ? "#40ff66" : col; T.casts.push({ at: c.at, spell: c.a.spell, edge });
       up += icon(c.a.spell, c, y, edge, { tip: [`${esc(n)} ${c.c.n}${c.a.of ? " of " + c.a.of : ""}`, when(c, c.a.ph), ...(c.over ? [OVER] : []), ...(links.get(c.id) || []), ...(uses.get(c.id) || []), ...hint("Right-click to assign players or add a cooldown")], menu: () => castMenu(b, c.a, c.c) });
     }
     y += ROWH;
   });
   if (!y) { upN = `<div class="dim" style="overflow:visible">No boss casts used in this plan yet.</div>`; y = ROWH; }
   const upH = y + 2; y = 0; let dn = "", dnN = "";
-  const wire = (id, x, to) => { const c = spot.get(id); if (!c) return; T.wires.push({ x1: c.x, y1: c.y + 21, x2: x, edge: c.edge }); dn += `<i style="left:${x.toFixed(1)}px;top:0;width:1px;height:${to + 1}px;background:${c.edge};opacity:.75"></i>`; };
   const head = (k, t, n) => { dnN += `<div class="h">${foldBtn(k)}${t}${folded[k] ? ` <span class="dim">${n}</span>` : ""}</div>`; y += ROWH; };
-  head("links", "Assignments linked to casts", rows.length);
-  if (!folded.links) rows.forEach((r, i) => {
+  head("links", "Assignments linked to casts", lrows.length);
+  if (!folded.links) lrows.forEach((r, i) => {
     const t = esc(r.s.title + (r.l.label ? ": " + r.l.label : "")); dn += stripe(i, y); dnN += `<div title="${t}">${t}</div>`;
-    for (const h of r.here) { wire(h.id, h.at * pps, y); dn += icon(h.a.spell, h, y, r.l.mute ? "#666" : "#40ff66", { tip: [t, `${esc(h.a.name)} at ${time(h.at)}`, r.l.names.map(cname).join(", ") || "Nobody yet", ...(r.l.note ? [esc(r.l.note)] : []), ...(h.over ? [OVER] : []), ...hint("Right-click to change this row")], menu: () => rowMenu(b, r.s, r.l) }); }
+    for (const h of r.here) { dn += icon(h.a.spell, h, y, r.l.mute ? "#666" : "#40ff66", { tip: [t, `${esc(h.a.name)} at ${time(h.at)}`, r.l.names.map(cname).join(", ") || "Nobody yet", ...(r.l.note ? [esc(r.l.note)] : []), ...(h.over ? [OVER] : []), ...hint("Right-click to change this row")], menu: () => rowMenu(b, r.s, r.l) }); }
     y += ROWH;
   });
-  if (!rows.length && !folded.links) { dnN += `<div class="dim">None yet.</div>`; y += ROWH; }
+  if (!lrows.length && !folded.links) { dnN += `<div class="dim">None yet.</div>`; y += ROWH; }
   dnN += `<div style="height:8px"></div>`; y += 8;
-  head("cooldowns", "Cooldowns and reminders", b.events.length);
-  const who = new Map(); for (const e of b.events) for (const n of e.names) (who.get(key(n)) || who.set(key(n), { n, l: [] }).get(key(n))).l.push({ e, ...fight(tl, e.ph, e.t) });
-  if (!folded.cooldowns) sorted([...who.values()].map(w => w.n)).forEach((n, i) => {
-    dn += stripe(i, y); const p = person(n), out = b.roster.length && !b.roster.some(x => key(x) === key(n) || p && person(x) === p);
-    dnN += `<div>${nameText(n)}${out ? ` <span style="color:#ff9040">not in</span>` : ""}</div>`; const ready = {};
-    for (const x of who.get(key(n)).l.sort((p, q) => p.at - q.at)) {
-      const e = x.e, cd = e.spell && !x.over && !e.off && cdOf[e.spell], early = cd && ready[e.spell] && x.at < ready[e.spell], c = castFor.get(e); if (cd) ready[e.spell] = x.at + cd;
-      if (c && !e.off) wire(c.id, x.at * pps, y);
-      dn += icon(e.spell, x, y, early ? "#ff3333" : "#000", { e, n, y, tip: [esc(e.text || spellName(e.spell) || "Reminder"), `${esc(nm(n))}, ${when(x, e.ph)}`, ...(c ? [`For ${esc(c.a.name)} ${c.c.n}`] : []), ...(early ? [`<span style="color:#ff6060">Still on cooldown from the last use</span>`] : []), ...(x.over ? [OVER] : []), ...(e.off ? [`<span style="color:#ff9040">Off: not in the note or in Your jobs</span>`] : e.job ? ["Shows in Your jobs"] : []), ...hint(edit ? `Click to turn ${e.off ? "on" : "off"}, drag to move, right-click for more` : "Right-click to change")], menu: () => eventMenu(b, e, n) }, true);
-    }
-    y += ROWH;
-  });
-  if (!who.size && !folded.cooldowns) { dnN += `<div class="dim">None yet.</div>`; y += ROWH; }
+  // Every player on the boss, then whoever else still has something here.
+  const who = new Map(), ros = [], gone = [], of = (n, l) => { const k = key(n); if (!who.has(k)) { who.set(k, []); l.push(n); } return who.get(k); };
+  for (const n of b.roster) of(n, ros);
+  for (const e of b.events) for (const n of e.names) { const u = { e, n, ...fight(tl, e.ph, e.t) }; of(n, isToken(n) ? ros : gone).push(u); T.uses.push(u); }
+  const drawUse = (x, n, bars) => {
+    const e = x.e, c = castFor.get(e), col = color(n), long = (s, o) => { dn += `<i class="ab" style="left:${X(x.at)}px;top:${y + 4}px;width:${X(Math.min(s, len - x.at))}px;height:${ROWH - 8}px;background:${col};opacity:${o}"></i>`; };
+    if (bars && !x.over && !e.off) { if (x.cd) long(x.cd, .2); if (e.len) long(e.len, .45); }
+    dn += icon(e.spell, x, y, x.early ? "#ff3333" : "#000", { e, n, y, tip: [esc(e.text || spellName(e.spell) || "Reminder"), `${esc(nm(n))}, ${when(x, e.ph)}`, ...(c ? [`For ${esc(c.a.name)} ${c.c.n}`] : []), ...(x.early ? [`<span style="color:#ff6060">Still on cooldown from the last use</span>`] : []), ...(x.over ? [OVER] : []), ...(e.off ? [`<span style="color:#ff9040">Off: not in the note or in Your jobs</span>`] : e.job ? ["Shows in Your jobs"] : []), ...hint(edit ? `Click to turn ${e.off ? "on" : "off"}, drag to move, Alt-drag to copy, right-click for options` : "Right-click for options")], menu: () => eventMenu(b, e, n) }, true);
+  };
+  const drawPlayer = n => {
+    const uses = who.get(key(n)).sort((p, q) => p.at - q.at), by = new Map(), ord = new Map(classSpells(n).map((s, i) => [s[0], i]));
+    for (const u of uses) { const id = u.e.spell || 0; if (!by.has(id)) by.set(id, []); by.get(id).push(u); } for (const id of picked(n)) if (!by.has(id)) by.set(id, []);
+    by.forEach(l => markEarly(l)); const O = id => id ? ord.get(id) ?? 1e8 : 1e9, ids = [...by.keys()].sort((p, q) => O(p) - O(q) || p - q), k = "cd:" + key(n), shut = folded[k], col = color(n);
+    dnN += `<div class="ph1" data-a="spells" data-m="player" data-n="${esc(n)}" style="background:${col}33">${ids.length ? foldBtn(k) : `<span class="fold0"></span>`}<span>${nameText(n)}</span><i>${uses.length || ""}</i></div>`;
+    dn += `<i class="st" style="top:${y + 1}px;height:${ROWH - 2}px;background:${col}1a"></i>`; T.rows.push({ y, n, spell: shut && ids.length === 1 ? ids[0] : undefined });
+    if (shut) uses.forEach(u => drawUse(u, n)); y += ROWH;
+    if (!shut) ids.forEach((id, i) => { dn += stripe(i, y); dnN += `<div class="sp1">${id ? spellImg(id, "ic") + " " + esc(spellName(id)) : "Text reminders"}</div>`; T.rows.push({ y, n, spell: id }); by.get(id).forEach(u => drawUse(u, n, true)); y += ROWH; });
+  };
+  const planned = l => l.reduce((s, n) => s + who.get(key(n)).length, 0);
+  head("cooldowns", "On this boss", planned(ros));
+  if (!folded.cooldowns) { sorted(ros).forEach(drawPlayer); if (!ros.length) { dnN += `<div class="dim" style="overflow:visible">Nobody yet. Put players on this boss on the Roster tab.</div>`; y += ROWH; } }
+  if (gone.length) { dnN += `<div style="height:8px"></div>`; y += 8; head("cooldowns2", "Not on this boss, but planned here", planned(gone)); if (!folded.cooldowns2) sorted(gone).forEach(drawPlayer); }
   const step = [1, 2, 5, 10, 15, 30, 60].find(s => s * pps >= 48) || 120; let grid = "", ruler = "";
   for (let t = 0; t <= len; t += step) { grid += `<i class="gl" style="left:${X(t)}px"></i>`; ruler += `<i class="tk" style="left:${+X(t) + 2}px">${time(t)}</i>`; }
   tl.stops.forEach((p, i) => { if (i) grid += `<i class="pl" data-d="ph" data-m="ph" data-i="${i}" style="left:${X(p.at)}px"></i>`; ruler += `<span class="tg" data-d="ph" data-m="ph" data-i="${i}" style="${p.finish ? `left:${+X(p.at) - 44}px` : `left:${X(p.at)}px`}">${p.finish ? "End" : phName(p.ph)}</span>`; });
   $("#rl").innerHTML = ruler; $("#up .nms").innerHTML = upN; $("#dn .nms").innerHTML = dnN;
-  $("#up .lane").innerHTML = grid + `<svg id="wr"></svg>` + up; $("#dn .lane").innerHTML = grid + dn;
+  $("#up .lane").innerHTML = grid + up; $("#dn .lane").innerHTML = grid + dn;
   for (const l of document.querySelectorAll(".lane")) l.style.width = full + "px";
   $("#up .clip").style.height = upH + "px"; $("#dn .clip").style.minHeight = y + 6 + "px"; T.upH = upH; splitPanes(); pan(view.off);
 }
-function splitPanes() { const room = $(".tl").clientHeight - $(".tl .bar").offsetHeight - 70; $("#up").style.height = Math.min(T.upH, mem.get("split", room * .62), Math.max(60, room - 80)) + "px"; wires(); }
-// Lines leave the upper part at its visible edge and go straight down in the lower one, so they still meet after scrolling.
-function wires() { const p = $("#up"), bottom = p.scrollTop + p.clientHeight; $("#wr").innerHTML = T.wires.filter(w => w.y1 < bottom).map(w => `<path d="M${w.x1.toFixed(1)} ${w.y1}L${w.x2.toFixed(1)} ${bottom}" stroke="${w.edge}" stroke-opacity=".75"/>`).join(""); }
+function splitPanes() { const room = $(".tl").clientHeight - $(".tl .bar").offsetHeight - 70; $("#up").style.height = Math.min(T.upH, mem.get("split", room * .62), Math.max(60, room - 80)) + "px"; }
+// A line down the whole page at the mouse, or at the cooldown being dragged.
+function cross(x, y, at) {
+  const c = $("#cross"); if (!c || !T) return; const q = $("#up .clip").getBoundingClientRect(), p = $(".tl").getBoundingClientRect(), top = $(".ruler").getBoundingClientRect().top; if (at != null) x = q.left + at * T.pps - view.off;
+  c.hidden = x < q.left || x > q.left + T.W || at == null && (y < top || y > p.bottom - 12); if (c.hidden) return;
+  c.style.left = x - p.left + "px"; c.style.top = top - p.top + 34 + "px"; c.firstChild.textContent = time((x - q.left + view.off) / T.pps);
+}
+// A new cooldown where the mouse is, on the line it is on.
+function addOnRow(e) {
+  const y = e.clientY - $("#dn .clip").getBoundingClientRect().top, l = T.rows.find(l => y >= l.y && y < l.y + ROWH), b = B(), at = laneTime(e); if (!l) return;
+  const add = (n, sp, tx) => addEvent(b, at, n, sp, tx);
+  if (l.spell === 0) prompt1("Reminder text", "", v => v && add(l.n, null, v)); else if (l.spell) add(l.n, l.spell); else menu(e.clientX, e.clientY, [{ title: `${cname(l.n)} at ${time(Math.round(at))}` }, ...spellSub(b, l.n, add)]);
+}
 function pan(off) { view.off = clamp(off, 0, Math.max(0, T.full - T.W)); for (const l of document.querySelectorAll(".lane")) l.style.transform = `translateX(${-view.off}px)`; const t = $("#hs i"); t.style.width = 100 / view.zoom + "%"; t.style.left = view.off / T.full * 100 + "%"; $("#hs").style.visibility = view.zoom > 1.001 ? "" : "hidden"; }
 function zoom(f, x = T.W / 2) { const t = (view.off + x) / T.pps, old = view.zoom; view.zoom = clamp(old * f, 1, Math.max(1, T.len / 15)); view.off = t * T.pps * view.zoom / old - x; tip(); drawTime(); }
 const laneTime = e => (e.clientX - $("#up .clip").getBoundingClientRect().left + view.off) / T.pps;
@@ -882,6 +1006,7 @@ const ACT = {
       B1("Rename " + esc(G().name), () => prompt1("Group name", G().name, v => v && change(() => { G().name = v.slice(0, 20); }, [], true)))] : [])]);
   },
   ev(d) { if (!edit) return; const { e, n } = T.acts[d.t], b = B(); change(() => switchEvent(b, e, n, !!e.off)); },
+  spells(d) { if (edit && !isToken(d.n)) spellWindow(d.n); },
   row(d, el) { if (!edit) return; const { s, l } = secOf(el); if (l) { pickRow(s, l); render(); } },
   pick(d) { if (!edit || tab !== "boss") return; const f = selRow(B()); if (!f.l) return say("Click a row first, then click players to put them in it. Or drag a player onto a row.", true); change(() => { const i = f.s.type === "kicks" ? -1 : f.l.names.findIndex(n => key(n) === key(d.n)); i < 0 ? f.l.names.push(d.n) : f.l.names.splice(i, 1); }); },
   addrow(d, el) { const { s } = secOf(el); change(() => { const l = newLine(B()); s.lines.push(l); pickRow(s, l); }); },
@@ -891,7 +1016,7 @@ const ACT = {
   cell(d, el) { if (!edit) return; const p = plan.data.players[d.p], b = B(+d.enc); p.chars.length > 1 ? menu(...under(el), cellMenu(b, p)) : putIn(b, p, inOn(b, p).length ? null : p.chars[0]); },
   char(d) { if (!edit) return; const b = B(), c = plan.data.players[d.p].chars[d.c], i = onRoster(b, c); change(() => { i < 0 ? b.roster.push(c) : b.roster.splice(i, 1); }); },
   newp(d, el) { newChar(...under(el), n => pchange(() => plan.data.players.push({ role: d.r, chars: [n] }))); },
-  addcd(d, el) { const b = B(); menu(...under(el), cooldownSub(b, (n, sp, tx) => prompt1("Fight time", "", v => { const t = parseTime(v); if (t != null) addEvent(b, ...phaseAt(timeline(b), t), n, sp, tx); }, "As on the ruler, for example 4:25."))); },
+  addcd(d, el) { const b = B(); menu(...under(el), cooldownSub(b, (n, sp, tx) => prompt1("Fight time", "", v => { const t = parseTime(v); if (t != null) addEvent(b, t, n, sp, tx); }, "As on the ruler, for example 4:25."))); },
   addcast() {
     const b = B();
     prompt1("Spell ID or name", "", async v => {
@@ -919,8 +1044,8 @@ const MENU = {
   page: (d, el, e) => { let ph; for (const s of document.querySelectorAll(".stage")) if (e.clientY >= s.getBoundingClientRect().top - 28) ph = s.dataset.ph; return [{ title: "New box" + (ph ? " in " + esc(ph) : "") }, ...newBoxMenu(B(), ph)]; },
   row: (d, el) => { const { s, l } = secOf(el); return rowMenu(B(), s, l); }, chip: (d, el) => { const { s, l } = secOf(el); return chipMenu(B(), s, l, +d.i); }, box: (d, el) => boxMenu(B(), secOf(el).s),
   rp: d => { const b = B(), p = person(d.n), off = all => change(() => { b.roster.splice(onRoster(b, d.n), 1); if (all) b.sections.forEach(s => (s.lines || []).forEach(l => { l.names = l.names.filter(n => key(n) !== key(d.n)); })); }); return isToken(d.n) ? null : [{ title: cname(d.n) }, B1("Swap this player out", () => swapDialog(d.n)), p?.chars.length > 1 && SUB("Play another character here", () => p.chars.filter(c => key(c) !== key(d.n)).map(c => B1(cname(c), () => change(() => swapOnBoss(b, d.n, c))))), B1("Take off this boss", () => off()), B1("Take off this boss and out of every row", () => off(true))]; },
-  lane: (d, el, e) => { const b = B(), t = snap(laneTime(e)), tl = timeline(b); return [{ title: `${time(t)}, ${phName(phaseAt(tl, t)[0])}` }, ...cooldownSub(b, (n, sp, tx) => addEvent(b, ...phaseAt(tl, t), n, sp, tx))]; },
-  ev: d => T.acts[d.t].menu(), ph: d => phaseMenu(B(), +d.i), cell: d => cellMenu(B(+d.enc), plan.data.players[d.p]), pp: (d, el, e) => personMenu(plan.data.players[d.p], e), char: d => charMenu(plan.data.players[d.p], +d.c),
+  lane: (d, el, e) => { const b = B(), t = Math.max(0, Math.round(laneTime(e))), tl = timeline(b); return [{ title: `${time(t)}, ${phName(phaseAt(tl, t)[0])}` }, ...cooldownSub(b, (n, sp, tx) => addEvent(b, t, n, sp, tx))]; },
+  player: d => playerMenu(B(), d.n), ev: d => T.acts[d.t].menu(), ph: d => phaseMenu(B(), +d.i), cell: d => cellMenu(B(+d.enc), plan.data.players[d.p]), pp: (d, el, e) => personMenu(plan.data.players[d.p], e), char: d => charMenu(plan.data.players[d.p], +d.c),
 };
 const DRAG = {
   box: (e, el) => e.target.closest("button") || arrange(e, secOf(el).s, "move"), size: (e, el) => arrange(e, secOf(el).s, "size"),
@@ -930,7 +1055,17 @@ const DRAG = {
     const was = b.phases, grab = tl.stops[i].at - laneTime(e), len = T.len; let last;
     drag(e, ev => { const t = Math.max(tl.stops[i - 1].at + 1, Math.round(laneTime(ev) + grab)); if (t === last) return; last = t; b.phases = movedTo(tl, i, t); drawTime(b, true, len); }, (ev, moved) => { was ? b.phases = was : delete b.phases; if (last != null && moved) change(() => { b.phases = movedTo(tl, i, last); }); else drawTime(); });
   },
-  ev(e, el) { const a = T.acts[el.dataset.t].e, b = B(), grab = fight(T.tl, a.ph, a.t).at - laneTime(e); let t; drag(e, ev => { t = snap(laneTime(ev) + grab); el.style.left = t * T.pps + "px"; tip([time(t)], ev.clientX, el.getBoundingClientRect().top); }, (ev, moved) => { tip(); if (moved && t != null) { const tl = T.tl; change(() => moveEvent(a, tl, t)); } }); },
+  ev(e, el) {
+    const { e: a, n } = T.acts[el.dataset.t], b = B(), was = fight(T.tl, a.ph, a.t).at, grab = was - laneTime(e), dup = e.altKey; let t, it = el;
+    drag(e, ev => {
+      const to = Math.max(0, Math.round(laneTime(ev) + grab)); if (to === t) return; t = to;
+      if (dup && it === el) { it = el.cloneNode(true); it.classList.add("dup"); el.after(it); } // the original stays where it is
+      it.style.left = t * T.pps + "px"; closeUp(a, n, t, dup, ev.clientX, el.getBoundingClientRect().top + 10); cross(0, 0, t);
+    }, (ev, moved) => {
+      if (t == null) return; closeUp(); $("#cross").hidden = true; if (!moved || dup && t === was || !b.events.includes(a)) return drawTime();
+      const tl = T.tl; change(() => { let x = a; if (dup) b.events.push(x = { ...copy(a), names: [n] }); else x = ownEvent(b, a, n); moveEvent(x, tl, t); });
+    });
+  },
   tool(e, el) { const o = toolObject({ ...el.dataset, title: el.title }); carry(e, el.innerHTML.length > 60 ? `<span style="display:block;width:30px;height:30px">${el.innerHTML.replace("<img", `<img width="30"`)}</span>` : el.innerHTML, (to, ev) => { if (!to?.closest("#canvas")) return; const r = $("#canvas").getBoundingClientRect(), k = 1000 / r.width; addObject(o, (ev.clientX - r.left) * k, (ev.clientY - r.top) * k); }); },
   h: (e, el) => dragObject(e, APPLY[el.dataset.h]),
   canvas(e) {
@@ -957,6 +1092,8 @@ function dropName(e, n, from) {
     });
   });
 }
+document.addEventListener("dblclick", e => { if (edit && tab === "timeline" && !dragged && e.target.closest("#dn .clip") && !e.target.closest(".ev,.pl")) addOnRow(e); });
+document.addEventListener("pointermove", e => { if (tab !== "timeline" || e.pointerType === "touch" || zoomEl || !$("#cross")) return; e.target.closest?.(".tl") ? cross(e.clientX, e.clientY) : $("#cross").hidden = true; });
 document.addEventListener("click", e => {
   if (dragged) return; const el = e.target.closest("[data-a]"); if (!el || e.target.closest("a")) return;
   ACT[el.dataset.a]?.(el.dataset, el, e);
