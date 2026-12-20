@@ -45,12 +45,13 @@ function tidy(p) {
   if (!p || !p.data || p.data.v !== 2 || !list(p.data.groups).length) return null;
   const d = p.data;
   d.players = list(d.players); d.groups = list(d.groups);
-  for (const x of d.players) { x.chars = list(x.chars).map(String); delete x.rows; }
+  for (const x of d.players) { x.chars = list(x.chars).map(String); delete x.rows; x.sub = Math.floor(+x.sub); if (!(x.sub >= 1 && x.sub <= 8)) delete x.sub; }
   for (const g of d.groups) {
     g.bosses = list(g.bosses);
     for (const b of g.bosses) {
       for (const k of ["roster", "sections", "events", "custom"]) b[k] = list(b[k]);
       if (b.phases) b.phases = list(b.phases);
+      if (b.segments) b.segments = list(b.segments).map(String);
       if (b.rows) b.rows = list(b.rows).map(q => ({ name: String(q.name), spells: list(q.spells) }));
       b.extra = typeof b.extra === "string" ? b.extra : "";
       b.roster = b.roster.map(String);
@@ -99,6 +100,8 @@ function mergePlan(into, from) {
 // Every edit goes through here. bosses: what changed; players: the player list did too.
 function change(fn, bosses = [B()], players = false) {
   undo.push(copy(plan.data)); if (undo.length > 50) undo.shift();
+  // Every segment is kept from the first edit on, so one does not vanish with its last box.
+  for (const b of bosses) if (b && (b.segments || b.sections.length)) b.segments = segments(b);
   const out = fn();
   for (const b of bosses) if (b) b.rev = Math.max(now(), (b.rev || 0) + 1);
   if (players) plan.data.playersRev = Math.max(now(), (plan.data.playersRev || 0) + 1);
@@ -374,7 +377,25 @@ function newSection(b, type, title, phase) {
   if (type === "diagram") s.pic = { bg: "dark", h: 600, objs: [] }; else if (type === "link") s.value = ""; else s.lines = [newLine(b)];
   return s;
 }
-const phasesOf = b => [...new Set([...b.sections.map(s => s.phase), ...timeline(b).phases.map(p => phName(p.ph))])].filter(Boolean);
+// The headings on the Assignments tab, in order. "" is for boxes outside any segment. The same as ns.Segments in the addon.
+function segments(b) { return [...new Set([...(b.segments || []), ...b.sections.map(s => s.phase)])].filter(n => n || b.sections.some(s => !s.phase)); }
+const segTitle = n => n || "Whole fight", SEGHINT = "For example P1, Intermission or Downstairs group.", segName = v => v.replace(/[|\x00-\x1f]/g, "").trim().slice(0, 40);
+const newSegment = (b, after, done) => prompt1("Segment name", "", v => {
+  const n = segName(v); if (!n) return;
+  if (!segments(b).includes(n)) change(() => { b.segments ||= []; const i = after == null ? -1 : b.segments.indexOf(after); b.segments.splice(i < 0 ? b.segments.length : i + 1, 0, n); }, [b]);
+  done?.(n);
+}, SEGHINT);
+// Asks which segment a new box goes in, when there is a choice.
+const segPick = (b, text, done) => { const ss = segments(b); return ss.length < 2 ? B1(text, () => done(ss[0] || "")) : SUB(text, () => [...ss.map(n => B1(esc(segTitle(n)), () => done(n))), "-", B1("New segment", () => newSegment(b, null, done))]); };
+function segmentMenu(b, n) {
+  const ss = segments(b), at = ss.indexOf(n), own = b.sections.filter(s => s.phase === n).length, c = fn => change(fn, [b]); if (at < 0) return null;
+  const move = by => c(() => { const i = b.segments.indexOf(n); b.segments.splice(i + by, 0, b.segments.splice(i, 1)[0]); });
+  const remove = to => c(() => { b.sections = to == null ? b.sections.filter(s => s.phase !== n) : b.sections.map(s => { if (s.phase === n) s.phase = to; return s; }); b.segments = b.segments.filter(x => x !== n); });
+  return [{ title: esc(segTitle(n)) },
+    B1("Rename", () => prompt1("Segment name", n, v => { v = segName(v); if (!v || v === n) return; c(() => { b.segments = b.segments.includes(v) ? b.segments.filter(x => x !== n) : b.segments.map(x => x === n ? v : x); b.sections.forEach(s => { if (s.phase === n) s.phase = v; }); }); }, SEGHINT)),
+    at > 0 && B1("Move up", () => move(-1)), at < ss.length - 1 && B1("Move down", () => move(1)), B1("New segment below", () => newSegment(b, n)), "-",
+    own ? SUB(`<span style="color:#ff6060">Remove segment</span>`, () => [...ss.filter(x => x !== n).map(x => B1("Move its boxes to " + esc(segTitle(x)), () => remove(x))), n && !ss.includes("") && B1("Keep its boxes without a segment", () => remove("")), RED(`Delete its ${own} ${own === 1 ? "box" : "boxes"} too`, () => remove())]) : RED("Remove segment", () => remove())];
+}
 const addName = (s, l, n, at) => { if (s.type !== "kicks" && l.names.some(x => key(x) === key(n))) return; l.names.splice(at ?? l.names.length, 0, n); };
 function copySections(from, b, at) {
   const ids = {}, rows = {};
@@ -386,9 +407,9 @@ const find = (b, s, l) => { const S = b.sections.find(x => x.id === +s); return 
 const pickRow = (s, l) => { sel = { enc, group, s: s.id, l: l.id }; };
 const selRow = b => sel && sel.enc === enc && sel.group === group ? find(b, sel.s, sel.l) : {};
 
-function newFromCast(b, a, mode) {
+function newFromCast(b, a, mode, segment) {
   change(() => {
-    const s = newSection(b, "names", a.name + (mode > 0 ? " " + mode : ""), phName(a.ph));
+    const s = newSection(b, "names", a.name + (mode > 0 ? " " + mode : ""), segment);
     if (mode === "each") s.lines = a.casts.map(c => ({ ...newLine(b, String(c.n)), links: [makeLink(a, c.n)] })); else s.lines[0].links = [makeLink(a, mode)];
     b.sections.push(s); pickRow(s, s.lines[0]);
   });
@@ -418,19 +439,20 @@ function boxMenu(b, s) {
   const c = fn => change(fn, [b]), tl = timeline(b), all = () => s.lines.length > 0 && s.lines.every(l => l.job);
   const move = step => { const from = b.sections.indexOf(s); let to = from + step; while (b.sections[to] && b.sections[to].phase !== s.phase) to += step; if (b.sections[to]) c(() => b.sections.splice(to, 0, b.sections.splice(from, 1)[0])); };
   return [{ title: esc(s.title) }, B1("Rename", () => prompt1("Box title", s.title, v => v && c(() => { s.title = v; }))),
-    SUB("Phase", () => [...phasesOf(b).map(p => RAD(esc(p), () => s.phase === p, () => c(() => { s.phase = p; }))), RAD("No phase", () => !s.phase, () => c(() => { s.phase = ""; })), B1("Other", () => prompt1("Phase name", s.phase, v => c(() => { s.phase = v; })))]),
+    SUB("Segment", () => [...segments(b).filter(Boolean).map(p => RAD(esc(p), () => s.phase === p, () => c(() => { s.phase = p; }))), RAD("None", () => !s.phase, () => c(() => { s.phase = ""; })), B1("New segment", () => newSegment(b, s.phase, n => c(() => { s.phase = n; })))]),
     ...(s.lines ? [B1("Add row", () => c(() => s.lines.push(newLine(b)))), CHK("Show all rows in Your jobs", all, () => { const on = !all(); c(() => s.lines.forEach(l => { on ? l.job = true : delete l.job; })); }),
       SUB("Type", () => TYPES.map(([k, t]) => RAD(t, () => s.type === k, () => c(() => { s.type = k; })))),
       SUB("Link all rows to a spell", () => castSub(tl, (a, n) => c(() => s.lines.forEach(l => { if (hasLink(l, a, n) < 0) toggleLink(l, a, n); })), null, a => [B1("In order: row 1 = cast 1, row 2 = cast 2", () => c(() => s.lines.forEach((l, i) => { if (a.casts.some(x => x.n === i + 1) && hasLink(l, a, i + 1) < 0) toggleLink(l, a, i + 1); })))]))]
       : s.pic ? [B1("Open diagram", () => openDiagram(s.id))] : [B1("Change link", () => prompt1("Web link", s.value, v => c(() => { s.value = v; })))]), "-",
-    ...(s.lay ? [B1("Reset the layout of this phase", () => c(() => b.sections.forEach(x => { if (x.phase === s.phase) delete x.lay; })))] : [B1("Move earlier", () => move(-1)), B1("Move later", () => move(1))]),
+    ...(s.lay ? [B1("Reset the layout of this segment", () => c(() => b.sections.forEach(x => { if (x.phase === s.phase) delete x.lay; })))] : [B1("Move earlier", () => move(-1)), B1("Move later", () => move(1))]),
     B1("Duplicate", () => c(() => copySections([s], b, b.sections.indexOf(s) + 1))),
     ...plan.data.groups.map((g, i) => i !== group - 1 && B(enc, g) && B1("Copy to " + esc(g.name), () => { change(() => copySections([s], B(enc, g)), [B(enc, g)]); say(`Copied "${s.title}" to ${g.name}.`); })),
     RED("Delete box", () => c(() => b.sections.splice(b.sections.indexOf(s), 1)))];
 }
 function newBoxMenu(b, phase) {
-  const add = (type, title, then) => { let s; change(() => { s = newSection(b, type, title, phase ?? phasesOf(b)[0]); b.sections.push(s); if (s.lines) pickRow(s, s.lines[0]); then?.(s); }, [b]); return s; };
-  return [SUB("From a boss spell", () => castSub(timeline(b), (a, n) => newFromCast(b, a, n), null, a => a.casts.length > 1 ? [B1("One row for each cast", () => newFromCast(b, a, "each"))] : [])),
+  const into = phase ?? segments(b).at(-1) ?? "", open = () => { delete folded[b.enc + ":" + into]; mem.set("folded", folded); };
+  const add = (type, title, then) => { let s; open(); change(() => { s = newSection(b, type, title, into); b.sections.push(s); if (s.lines) pickRow(s, s.lines[0]); then?.(s); }, [b]); return s; };
+  return [SUB("From a boss spell", () => castSub(timeline(b), (a, n) => { open(); newFromCast(b, a, n, into); }, null, a => a.casts.length > 1 ? [B1("One row for each cast", () => { open(); newFromCast(b, a, "each", into); })] : [])),
     B1("Empty box", () => prompt1("Title", "", v => v && add("names", v))), B1("Kick order", () => prompt1("Title", "Kick order", v => v && add("kicks", v))),
     B1("Diagram", () => prompt1("Diagram title", "Positions", v => {
       if (!v) return;
@@ -486,19 +508,25 @@ function render() {
 const foldBtn = k => `<button class="fold" data-a="fold" data-k="${esc(k)}" title="Minimize or open, only for you">${folded[k] ? "+" : "-"}</button>`;
 
 /* ------------------------------------------------------------------ roster panel */
+// Which of the raid's groups 1 to 8 a player always stands in. The game sorts the raid that way.
+function raidGroupSub(b, p) {
+  const n = {}; for (const c of b?.roster || []) { const g = person(c)?.sub; if (g) n[g] = (n[g] || 0) + 1; }
+  return SUB("Raid group" + (p.sub ? ` <span class="dim">${p.sub}</span>` : ""), () => [...[1, 2, 3, 4, 5, 6, 7, 8].map(i => RAD(`Group ${i}${n[i] ? ` <span class="dim">${n[i]} of 5 on this boss</span>` : ""}`, () => p.sub === i, () => pchange(() => { p.sub = i; }))), RAD("None", () => !p.sub, () => pchange(() => { delete p.sub; }))]);
+}
 function rosterPanel(b, tokens) {
   const jobs = new Map(); for (const s of b.sections) for (const l of s.lines || []) for (const k of new Set(l.names.map(key))) jobs.set(k, (jobs.get(k) || 0) + 1);
-  const on = new Set(tokens && edit ? (selRow(b).l?.names || []).map(key) : []); let last;
-  const item = (n, gap) => `<div class="rp${on.has(key(n)) ? " on" : ""}${gap ? " gap" : ""}" data-a="pick" data-m="rp" data-n="${esc(n)}">${cname(n)}${isToken(n) ? "" : jobs.get(key(n)) ? `<i>${jobs.get(key(n))}</i>` : `<i class="no">no job</i>`}</div>`;
-  return `<div class="rost"><div class="gold">Roster (${b.roster.length})</div><div class="l">${sorted(b.roster).map(n => { const r = Math.floor((order.get(key(n)) ?? 9e6) / 1000), g = last != null && r !== last; last = r; return item(n, g); }).join("")}${tokens ? TOKENS.map((t, i) => item(t, !i)).join("") : ""}</div>${edit ? `<div class="b"><button data-a="addto">+ Player</button><button data-a="copyroster">Copy to...</button></div>` : ""}</div>`;
+  const on = new Set(tokens && edit ? (selRow(b).l?.names || []).map(key) : []), by = mem.get("bygroup"); let last;
+  const inG = g => sorted(b.roster).filter(n => (person(n)?.sub || 9) === g);
+  const item = (n, gap) => `<div class="rp${on.has(key(n)) ? " on" : ""}${gap ? " gap" : ""}" data-a="pick" data-m="rp" data-n="${esc(n)}">${cname(n)}${!by && person(n)?.sub && !isToken(n) ? `<b>g${person(n).sub}</b>` : ""}${isToken(n) ? "" : jobs.get(key(n)) ? `<i>${jobs.get(key(n))}</i>` : `<i class="no">no job</i>`}</div>`;
+  return `<div class="rost"><div class="gold">Roster (${b.roster.length})<button data-a="bygroup" title="Lists the players by role or by raid group.">${by ? "By group" : "By role"}</button></div><div class="l">${by ? [1, 2, 3, 4, 5, 6, 7, 8, 9].map(g => [g, inG(g)]).filter(x => x[1].length).map(([g, ns]) => `<div class="gh">${g === 9 ? "No raid group" : "Group " + g}${g < 9 && ns.length > 5 ? ` <span style="color:#ff6060">${ns.length} of 5</span>` : ""}</div>${ns.map(n => item(n)).join("")}`).join("") : sorted(b.roster).map(n => { const r = Math.floor((order.get(key(n)) ?? 9e6) / 1000), g = last != null && r !== last; last = r; return item(n, g); }).join("")}${tokens ? TOKENS.map((t, i) => item(t, !i)).join("") : ""}</div>${edit ? `<div class="b"><button data-a="addto">+ Player</button><button data-a="copyroster">Copy to...</button></div>` : ""}</div>`;
 }
 
 /* ------------------------------------------------------------------ Assignments tab */
 function jobsHtml(b) {
   const tl = timeline(b), out = []; let ph = null;
-  for (const s of b.sections) for (const l of s.lines || []) {
+  for (const s of segments(b).flatMap(n => b.sections.filter(s => s.phase === n))) for (const l of s.lines || []) {
     if (!l.job || !l.names.some(isMe)) continue;
-    if (s.phase !== ph && s.phase) { ph = s.phase; out.push(`<span class="gold">${esc(ph)}</span>`); }
+    if (s.phase !== (ph || "")) { ph = s.phase; out.push(`<span class="gold">${esc(segTitle(ph))}</span>`); }
     const slots = l.names.map((n, i) => isMe(n) ? i + 1 : 0).filter(Boolean), others = l.names.filter(n => !isMe(n));
     out.push(`  <span style="color:var(--me)">${esc(s.title)}</span>${l.label ? ": " + esc(l.label) : ""}${s.type === "kicks" && l.names.length > 1 ? ` - kick ${slots.join(", ")} of ${l.names.length}` : ""}${others.length && others.length <= 4 ? ` <span class="dim">with ${others.map(n => esc(nm(n))).join(", ")}</span>` : ""}`);
     if (l.note) out.push(`      <span class="note">${esc(l.note)}</span>`);
@@ -532,12 +560,13 @@ function boxHtml(b, s, tl) {
 let placed = new Map(), held = null, heights = new Map(), lastPhase, unit = 1, K = 1; // where boxes are, in the addon's own pixels
 function bossPage(b) {
   const tl = timeline(b), jobs = edit ? [] : jobsHtml(b), check = checkHtml(b), phases = new Map();
-  for (const s of b.sections) { if (!phases.has(s.phase)) phases.set(s.phase, []); phases.get(s.phase).push(s); }
+  // An empty segment only matters to whoever is building.
+  for (const n of segments(b)) { const ss = b.sections.filter(s => s.phase === n); if (edit || ss.length) phases.set(n, ss); }
   const full = (t, lines, cl, k) => `<div class="card full ${cl}">${k ? `<span style="float:right">${foldBtn(k)}</span>` : ""}<div class="ttl">${t}${k && folded[k] && lines.length ? ` <span class="dim">minimized</span>` : ""}</div>${k && folded[k] ? "" : `<div class="body">${lines.join("\n")}</div>`}</div>`;
   $("#main").innerHTML = `<div class="split"><div class="page" data-m="page"><p class="hint">${edit ? "Click a row, then players on the right to add or remove them. Drag names, or a box by its title. Pull a box's bottom right corner to resize it." : canSave() ? "Right-click anything to change it. Press Edit to click and drag." : me ? "" : "Choose your name at the top right to see your own jobs."}</p>${
     b.sections.length && !edit && mine ? full("Your jobs", jobs.length ? jobs : ["Nothing flagged for you on this boss."], "jobs", "jobs") : ""}${check.length ? full("Check", check, "check") : ""}${
-    [...phases].map(([ph, ss]) => { const k = enc + ":" + ph, f = folded[k]; return `${ph || edit || f || phases.size > 1 ? `<div class="phase">${foldBtn(k)}<span>${esc(ph || "Whole fight")}</span>${f ? `<span class="dim">${ss.length} ${ss.length === 1 ? "box" : "boxes"}</span>` : edit ? `<button data-a="newbox" data-ph="${esc(ph)}">+ Box</button>` : ""}</div>` : ""}${f ? "" : `<div class="stage" data-ph="${esc(ph)}">${ss.map(s => boxHtml(b, s, tl)).join("")}</div>`}`; }).join("")}${
-    edit ? `<p><button data-a="newbox">+ New box</button></p>` : ""}${!b.sections.length ? `<div class="card full"><div class="ttl">Assignments</div><div class="body">None yet for this boss.</div></div>` : ""}</div>${rosterPanel(b, true)}</div>`;
+    [...phases].map(([ph, ss]) => { const k = enc + ":" + ph, f = folded[k]; return `${ph || edit || f || phases.size > 1 ? `<div class="phase">${foldBtn(k)}<span data-m="seg" data-ph="${esc(ph)}"${edit || canSave() ? ` title="Right-click to rename, move or remove it."` : ""}>${esc(segTitle(ph))}</span>${f ? `<span class="dim">${ss.length} ${ss.length === 1 ? "box" : "boxes"}</span>` : edit ? `<button data-a="newbox" data-ph="${esc(ph)}">+ Box</button>` : ""}</div>` : ""}${f ? "" : `<div class="stage" data-ph="${esc(ph)}">${ss.map(s => boxHtml(b, s, tl)).join("")}</div>`}`; }).join("")}${
+    edit ? `<p><button data-a="newbox">+ New box</button> <button data-a="newseg">+ Segment</button></p>` : ""}${!b.sections.length ? `<div class="card full"><div class="ttl">Assignments</div><div class="body">None yet for this boss.</div></div>` : ""}</div>${rosterPanel(b, true)}</div>`;
   placeAll(b);
 }
 // Same rules as the addon: a box keeps its own place unless something is already there.
@@ -563,7 +592,7 @@ function placeAll(b) {
       o.el.style.left = p.x * unit * K + "px"; o.el.style.top = p.y * K + "px"; bottom = Math.max(bottom, p.y + p.full + GAP);
     }
     // While a box is dragged the phases stay where they are, or the next one would run away from the pointer.
-    st.style.height = (held && st.dataset.ph !== lastPhase && heights.get(st.dataset.ph) || bottom * K) + "px";
+    st.style.height = (held && st.dataset.ph !== lastPhase && heights.get(st.dataset.ph) || bottom * K || 42) + "px";
   }
 }
 function arrange(e, s, how) {
@@ -729,9 +758,9 @@ function spellSub(b, n, done) {
 const cooldownSub = (b, done) => b.roster.length ? sorted(b.roster).map(n => SUB(cname(n), () => spellSub(b, n, done))) : [{ title: "Put players on this boss first" }];
 const ref = (a, n) => ({ spell: a.spell, name: a.name, ph: a.ph, n });
 function castMenu(b, a, c) {
-  const go = m => { newFromCast(b, a, m); tab = "boss"; render(); }, cu = a.custom, tl = timeline(b);
+  const go = (text, m) => segPick(b, text, n => { newFromCast(b, a, m, n); tab = "boss"; render(); }), cu = a.custom, tl = timeline(b);
   const here = b.events.flatMap(e => { const x = castOf(e, tl); return x && same(x.a, a) && x.c.n === c.n ? e.names.map(n => ({ e, n })) : []; });
-  return [{ title: `${esc(a.name)} ${c.n}, ${phName(a.ph)} ${time(c.t)}` }, B1("Assign players to this cast", () => go(c.n)), ...(a.casts.length > 1 ? [B1("Assign players to every cast", () => go(0)), B1("Assign different players to each cast", () => go("each"))] : []),
+  return [{ title: `${esc(a.name)} ${c.n}, ${phName(a.ph)} ${time(c.t)}` }, go("Assign players to this cast", c.n), ...(a.casts.length > 1 ? [go("Assign players to every cast", 0), go("Assign different players to each cast", "each")] : []),
     SUB("Link an assignment you already have", () => b.sections.filter(s => s.lines?.length).map(s => SUB(esc((s.phase ? s.phase + ": " : "") + s.title), () => s.lines.map((l, i) => CHK(`${esc(l.label || "Row " + (i + 1))} <span class="dim">${esc(l.names.slice(0, 3).map(nm).join(", "))}</span>`, () => hasLink(l, a, c.n) >= 0, () => change(() => toggleLink(l, a, c.n))))))),
     ...(here.length ? [SUB("Cooldowns on this cast", () => here.map(h => CHK(`${h.e.spell ? spellImg(h.e.spell, "ic") : ""} ${esc(h.e.text || spellName(h.e.spell) || "Reminder")} ${cname(h.n)}`, () => !h.e.off, () => change(() => { h.e = switchEvent(b, h.e, h.n, !!h.e.off); }))))] : []),
     SUB("Add a cooldown here", () => cooldownSub(b, (n, sp, tx) => { let t = Math.round(fight(tl, a.ph, c.t).at); if (phaseAt(tl, t)[0] < a.ph) t++; addEvent(b, t, n, sp, tx, ref(a, c.n)); })),
@@ -952,7 +981,7 @@ function playersPage(b) {
   $("#main").innerHTML = `<div class="split"><div class="page"><p class="hint">${edit ? `Green = on the ${esc(b.name)} roster. Click a character to put it on or take it off. Drag a player's name to another place or role.` : `Green = on the ${esc(b.name)} roster.`}</p>${ROLES.map(([r, label]) => { const l = ps.filter(p => (p.role || "range") === r); return `<div class="rh" data-r="${r}">${label} <span class="dim">${l.length}</span>${edit ? `<button data-a="newp" data-r="${r}">+ Player</button>` : ""}</div>${l.map(p => { const i = ps.indexOf(p); return `<div class="pp" data-p="${i}" data-m="pp"><b data-d="pp">${esc(personName(p))}</b>${p.chars.map((c, j) => `<button data-a="char" data-m="char" data-p="${i}" data-c="${j}" class="${onRoster(b, c) >= 0 ? "in" : ""}">${cname(c)}</button>`).join("")}</div>`; }).join("")}`; }).join("")}</div>${rosterPanel(b)}</div>`;
 }
 function personMenu(p, e) {
-  return [{ title: esc(personName(p)) }, B1("Add character", () => setTimeout(() => newChar(e.clientX, e.clientY, n => pchange(() => p.chars.push(n))))), SUB("Role", () => ROLES.map(([r, l]) => RAD(l, () => p.role === r, () => pchange(() => { p.role = r; })))),
+  return [{ title: esc(personName(p)) }, B1("Add character", () => setTimeout(() => newChar(e.clientX, e.clientY, n => pchange(() => p.chars.push(n))))), SUB("Role", () => ROLES.map(([r, l]) => RAD(l, () => p.role === r, () => pchange(() => { p.role = r; })))), raidGroupSub(B(), p),
     B1(p.nick ? "Change nickname" : "Add nickname", () => prompt1("Nickname", p.nick, v => { const was = personName(p) === me; pchange(() => { v ? p.nick = v : delete p.nick; }); if (was) { me = personName(p); mem.set("me", me); render(); } })), RED("Remove player", () => pchange(() => plan.data.players.splice(plan.data.players.indexOf(p), 1)))];
 }
 function charMenu(p, j) {
@@ -1050,6 +1079,7 @@ const ACT = {
   row(d, el) { if (!edit) return; const { s, l } = secOf(el); if (l) { pickRow(s, l); render(); } },
   pick(d) { if (!edit || tab !== "boss") return; const f = selRow(B()); if (!f.l) return say("Click a row first, then click players to put them in it. Or drag a player onto a row.", true); change(() => { const i = f.s.type === "kicks" ? -1 : f.l.names.findIndex(n => key(n) === key(d.n)); i < 0 ? f.l.names.push(d.n) : f.l.names.splice(i, 1); }); },
   addrow(d, el) { const { s } = secOf(el); change(() => { const l = newLine(B()); s.lines.push(l); pickRow(s, l); }); },
+  newseg() { newSegment(B()); }, bygroup() { mem.set("bygroup", mem.get("bygroup") ? null : 1); render(); },
   newbox(d, el) { menu(...under(el), newBoxMenu(B(), d.ph)); }, open(d, el) { openDiagram(secOf(el).s.id); },
   addto(d, el) { const b = B(); menu(...under(el), playersSub(n => { if (onRoster(b, n) < 0) change(() => b.roster.push(n)); })); },
   copyroster(d, el) { const b = B(), o = seasonBosses().filter(x => x !== b), go = bs => { change(() => bs.forEach(x => { x.roster = [...b.roster]; }), bs); say(`Roster copied to ${bs.length} boss(es).`); }; menu(...under(el), [B1("Every boss", () => go(o)), ...o.map(x => B1(esc(x.name), () => go([x])))]); },
@@ -1081,11 +1111,11 @@ const ACT = {
   dbg: (d, el) => menu(...under(el), backgroundSub()), dmove() { dia.moveBg = !dia.moveBg; drawDiagram(); },
 };
 const MENU = {
-  boss(d) { const b = B(+d.enc); return [{ title: esc(b.name) }, B1("Rename", () => prompt1("Boss name", b.name, v => v && change(() => { b.name = v; }, [b]))), SUB("Your jobs", () => [["Show every row", true], ["Show none"]].map(([t, v]) => B1(t, () => change(() => b.sections.forEach(s => (s.lines || []).forEach(l => { v ? l.job = true : delete l.job; })), [b])))), ...plan.data.groups.map((g, i) => i !== group - 1 && B(b.enc, g) && B1("Copy all boxes to " + esc(g.name), () => change(() => copySections(b.sections, B(b.enc, g)), [B(b.enc, g)]))), RED("Remove boss", () => change(() => { b.gone = true; }, [b]))]; },
+  boss(d) { const b = B(+d.enc); return [{ title: esc(b.name) }, B1("Rename", () => prompt1("Boss name", b.name, v => v && change(() => { b.name = v; }, [b]))), SUB("Your jobs", () => [["Show every row", true], ["Show none"]].map(([t, v]) => B1(t, () => change(() => b.sections.forEach(s => (s.lines || []).forEach(l => { v ? l.job = true : delete l.job; })), [b])))), ...plan.data.groups.map((g, i) => i !== group - 1 && B(b.enc, g) && B1("Copy all boxes to " + esc(g.name), () => change(() => { const to = B(b.enc, g), ss = [...new Set([...segments(to), ...segments(b)])]; copySections(b.sections, to); to.segments = ss; }, [B(b.enc, g)]))), RED("Remove boss", () => change(() => { b.gone = true; }, [b]))]; },
   season: () => { const gone = G().bosses.filter(b => b.gone), n = season(); return [{ title: "Add a boss" }, ...gone.map(b => B1(esc(b.name), () => { enc = b.enc; change(() => { delete b.gone; }, [b]); })), B1("By encounter ID", () => prompt1("Encounter ID", "", v => +v && prompt1("Boss name", "", name => { if (!name) return; let b = G().bosses.find(x => x.enc === +v); change(() => { if (!b) G().bosses.push(b = { ...newBoss(name, +v), season: n }); delete b.gone; }, []); b.rev = now(); enc = +v; render(); })))]; },
-  page: (d, el, e) => { let ph; for (const s of document.querySelectorAll(".stage")) if (e.clientY >= s.getBoundingClientRect().top - 28) ph = s.dataset.ph; return [{ title: "New box" + (ph ? " in " + esc(ph) : "") }, ...newBoxMenu(B(), ph)]; },
+  page: (d, el, e) => { let ph; for (const s of document.querySelectorAll(".stage")) if (e.clientY >= s.getBoundingClientRect().top - 28) ph = s.dataset.ph; return [{ title: "New box" + (ph ? " in " + esc(ph) : "") }, ...newBoxMenu(B(), ph), "-", B1("New segment", () => newSegment(B(), ph))]; }, seg: d => segmentMenu(B(), d.ph),
   row: (d, el) => { const { s, l } = secOf(el); return rowMenu(B(), s, l); }, chip: (d, el) => { const { s, l } = secOf(el); return chipMenu(B(), s, l, +d.i); }, box: (d, el) => boxMenu(B(), secOf(el).s),
-  rp: d => { const b = B(), p = person(d.n), off = all => change(() => { b.roster.splice(onRoster(b, d.n), 1); if (all) b.sections.forEach(s => (s.lines || []).forEach(l => { l.names = l.names.filter(n => key(n) !== key(d.n)); })); }); return isToken(d.n) ? null : [{ title: cname(d.n) }, B1("Swap this player out", () => swapDialog(d.n)), p?.chars.length > 1 && SUB("Play another character here", () => p.chars.filter(c => key(c) !== key(d.n)).map(c => B1(cname(c), () => change(() => swapOnBoss(b, d.n, c))))), B1("Take off this boss", () => off()), B1("Take off this boss and out of every row", () => off(true))]; },
+  rp: d => { const b = B(), p = person(d.n), off = all => change(() => { b.roster.splice(onRoster(b, d.n), 1); if (all) b.sections.forEach(s => (s.lines || []).forEach(l => { l.names = l.names.filter(n => key(n) !== key(d.n)); })); }); return isToken(d.n) ? null : [{ title: cname(d.n) }, p && raidGroupSub(b, p), B1("Swap this player out", () => swapDialog(d.n)), p?.chars.length > 1 && SUB("Play another character here", () => p.chars.filter(c => key(c) !== key(d.n)).map(c => B1(cname(c), () => change(() => swapOnBoss(b, d.n, c))))), B1("Take off this boss", () => off()), B1("Take off this boss and out of every row", () => off(true))]; },
   lane: (d, el, e) => { const b = B(), t = Math.max(0, Math.round(laneTime(e))), tl = timeline(b); return [{ title: `${time(t)}, ${phName(phaseAt(tl, t)[0])}` }, ...cooldownSub(b, (n, sp, tx) => addEvent(b, t, n, sp, tx))]; },
   player: d => playerMenu(B(), d.n), ev: d => T.acts[d.t].menu(), ph: d => phaseMenu(B(), +d.i), cell: d => cellMenu(B(+d.enc), plan.data.players[d.p]), pp: (d, el, e) => personMenu(plan.data.players[d.p], e), char: d => charMenu(plan.data.players[d.p], +d.c),
 };
