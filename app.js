@@ -478,7 +478,9 @@ function copySections(from, b, at) {
 }
 const find = (b, s, l) => { const S = b.sections.find(x => x.id === +s); return { s: S, l: S?.lines?.find(x => x.id === +l) }; };
 const pickRow = (s, l) => { sel = { enc, group, s: s.id, l: l.id }; };
-const selRow = b => sel && sel.enc === enc && sel.group === group ? find(b, sel.s, sel.l) : {};
+// A hidden box (s.hide) is not on the page. While editing it is only its title, until it is opened (just here, until the page is closed).
+const opened = new Set(), openKey = s => [group, enc, s.id].join(":"), closed = s => !!s.hide && !opened.has(openKey(s));
+const selRow = b => { const f = sel && sel.enc === enc && sel.group === group ? find(b, sel.s, sel.l) : {}; return f.s && closed(f.s) ? {} : f; };
 
 function newFromCast(b, a, mode, segment) {
   change(() => {
@@ -512,6 +514,7 @@ function boxMenu(b, s) {
   const c = fn => change(fn, [b]), tl = timeline(b), all = () => s.lines.length > 0 && s.lines.every(l => l.job);
   const move = step => { const from = b.sections.indexOf(s); let to = from + step; while (b.sections[to] && b.sections[to].phase !== s.phase) to += step; if (b.sections[to]) c(() => b.sections.splice(to, 0, b.sections.splice(from, 1)[0])); };
   return [{ title: esc(s.title) }, B1("Rename", () => prompt1("Box title", s.title, v => v && c(() => { s.title = v; }))),
+    CHK(s.lines ? "Hide this box (it stays in the note)" : "Hide this box", () => s.hide === true, () => { opened.delete(openKey(s)); c(() => { s.hide ? delete s.hide : s.hide = true; }); if (s.hide && !edit) say(`"${s.title}" is hidden. Press Edit to see its title and bring it back.`); }),
     SUB("Segment", () => [...segments(b).filter(Boolean).map(p => RAD(esc(p), () => s.phase === p, () => c(() => { s.phase = p; }))), RAD("None", () => !s.phase, () => c(() => { s.phase = ""; })), B1("New segment", () => newSegment(b, s.phase, n => c(() => { s.phase = n; })))]),
     ...(s.lines ? [B1("Add row", () => c(() => s.lines.push(newLine(b)))), CHK("Show all rows in Your jobs", all, () => { const on = !all(); c(() => s.lines.forEach(l => { on ? l.job = true : delete l.job; })); }),
       SUB("Everyone here follows", () => followAllSub(b, s.lines.flatMap(l => l.names.map((name, i) => ({ name, set: to => setFollow(l, i, to) }))), l => s.lines.some(m => leadsTo(b, l, m)), c)),
@@ -645,8 +648,10 @@ function checkHtml(b) {
   return [miss.size ? `<span style="color:#ff6060">Assigned but not on this boss's roster:</span> ${esc([...miss].join(", "))}` : "", wrong.size ? `<span style="color:#ffb040">Assigned on a different character:</span> ${esc([...wrong].map(([x, y]) => `${x} (roster has ${y})`).join(", "))}` : ""].filter(Boolean);
 }
 function boxHtml(b, s, tl) {
-  const head = `<div class="bh" data-d="box" data-m="box"><span class="ttl">${esc(s.title)}</span>${edit && TYPE_MARK[s.type] ? `<span class="mark">${TYPE_MARK[s.type]}</span>` : ""}${edit && s.lines ? `<button data-a="addrow">+ Row</button>` : ""}</div>`;
+  const shut = closed(s), mark = [s.hide && "hidden", TYPE_MARK[s.type]].filter(Boolean).join(", ");
+  const head = `<div class="bh" data-d="box" data-m="box"><span class="ttl">${esc(s.title)}</span>${edit && mark ? `<span class="mark">${mark}</span>` : ""}${s.hide ? `<button data-a="peek" title="This box is hidden: raiders don't see it, and it stays in the note. Right-click its title to change that.">${shut ? "Show" : "Fold"}</button>` : ""}${edit && s.lines && !shut ? `<button data-a="addrow">+ Row</button>` : ""}</div>`;
   let body = "";
+  if (shut) return `<div class="card shut" data-s="${+s.id}">${head}</div>`;
   if (s.pic) body = `<div class="pic" data-a="open" data-m="box" style="aspect-ratio:1000/${num(s.pic.h, 600)}">${picture(b, s)}</div>`;
   else if (!s.lines) body = `<div class="row">${/^https?:\/\//.test(s.value || "") ? `<a href="${esc(s.value)}" target="_blank" rel="noopener noreferrer">${esc(s.value)}</a>` : esc(s.value)}</div>`;
   else body = s.lines.map(l => {
@@ -661,7 +666,7 @@ let placed = new Map(), held = null, heights = new Map(), lastPhase, unit = 1, K
 function bossPage(b) {
   const tl = timeline(b), jobs = edit ? [] : jobsHtml(b), check = checkHtml(b), phases = new Map();
   // An empty segment only matters to whoever is building.
-  for (const n of segments(b)) { const ss = b.sections.filter(s => s.phase === n); if (edit || ss.length) phases.set(n, ss); }
+  for (const n of segments(b)) { const ss = b.sections.filter(s => s.phase === n && (edit || !s.hide)); if (edit || ss.length) phases.set(n, ss); }
   const full = (t, lines, cl, k) => `<div class="card full ${cl}">${k ? `<span style="float:right">${foldBtn(k)}</span>` : ""}<div class="ttl">${t}${k && folded[k] && lines.length ? ` <span class="dim">minimized</span>` : ""}</div>${k && folded[k] ? "" : `<div class="body">${lines.join("\n")}</div>`}</div>`;
   $("#main").innerHTML = `<div class="split"><div class="page" data-m="page"><p class="hint">${edit ? "Click a row, then players on the right to add or remove them. Drag names, or a box by its title. Pull a box's bottom right corner to resize it." : canSave() ? "Right-click anything to change it. Press Edit to click and drag." : me ? "" : "Choose your name at the top right to see your own jobs."}</p>${
     b.sections.length && !edit && mine ? full("Your jobs", jobs.length ? jobs : ["Nothing flagged for you on this boss."], "jobs", "jobs") : ""}${check.length ? full("Check", check, "check") : ""}${
@@ -685,7 +690,7 @@ function placeAll(b) {
     for (const o of items) {
       const lay = o.lay, p = { x: lay?.x, y: lay?.y, w: lay ? lay.w : o.s.pic && o.s.pic.h < 480 ? GRID : 8, h: lay?.h };
       o.el.style.width = (p.w * unit - GAP) * K + "px"; o.el.style.height = "";
-      p.content = o.el.offsetHeight / K; p.full = Math.max(p.content, p.h || 0); o.el.style.height = p.full * K + "px";
+      p.content = o.el.offsetHeight / K; p.full = closed(o.s) ? p.content : Math.max(p.content, p.h || 0); o.el.style.height = p.full * K + "px";
       if (lay) { let again = true; while (again) { again = false; for (const q of done) if (q.x < p.x + p.w && p.x < q.x + q.w && q.y < p.y + p.full + GAP && p.y < q.y + q.full + GAP) { p.y = q.y + q.full + GAP; again = true; } } }
       else for (let x = 0; x <= GRID - p.w; x += 8) { let y = 0; for (const q of done) if (q.x < x + p.w && x < q.x + q.w) y = Math.max(y, q.y + q.full + GAP); if (p.y == null || y < p.y) { p.x = x; p.y = y; } }
       done.push(p); placed.set(o.s, p);
@@ -1211,6 +1216,7 @@ const under = el => { const r = el.getBoundingClientRect(); return [r.left, r.bo
 const ACT = {
   none() {}, tab(d) { tab = d.tab; render(); }, edit() { edit = !edit; render(); }, undo: takeBack, save: () => save(), zoom: d => zoom(+d.by),
   boss(d) { enc = +d.enc; render(); }, fold(d) { folded[d.k] ? delete folded[d.k] : folded[d.k] = 1; mem.set("folded", folded); render(); },
+  peek(d, el) { const k = openKey(secOf(el).s); opened.has(k) ? opened.delete(k) : opened.add(k); render(); },
   season(d) { const to = season() + +d.by; if (!SEASONS[to - 1]) return; const bs = seasonBosses(to, G(), true); if (!bs.length) return; ACT.last = { ...ACT.last, [season()]: enc }; enc = (B(ACT.last[to] || 0) || bs[0]).enc; render(); },
   group(d, el) {
     const gs = plan.data.groups, can = edit || canSave();
