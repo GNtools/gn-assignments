@@ -93,6 +93,7 @@ select{background:var(--btn);border:1px solid var(--edge);height:26px;padding:0 
 #canvas{position:relative;align-self:center}#canvas .pic{width:100%;margin:0;cursor:default;touch-action:none}
 #canvas .o{cursor:move}
 .hd{position:absolute;width:14px;height:14px;margin:-7px;background:#4dff80;cursor:nwse-resize;touch-action:none}.hd.rd{border-radius:50%;cursor:grab}
+.fw{color:#70b0ff;margin-right:3px}
 .ol{position:absolute;border:1px solid #4dff80;pointer-events:none;transform:translate(-50%,-50%) rotate(var(--r,0deg))}
 
 /* Timeline */

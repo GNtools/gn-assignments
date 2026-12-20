@@ -37,6 +37,7 @@ let group = 1, enc = 0, tab = "boss", edit = false, sel = null;
 let me = mem.get("me", ""), folded = mem.get("folded", {});
 
 const list = v => Array.isArray(v) ? v : v && typeof v === "object" ? Object.values(v) : [];
+const isFollow = f => f && typeof f === "object" && [f.sec, f.line, f.i].every(Number.isFinite) && (f.name == null || typeof f.name === "string");
 const newBoss = (name, id) => ({ name, enc: id, rev: 1, nextId: 0, roster: [], sections: [], events: [], custom: [], extra: "" });
 function fillBosses(d) {
   for (const g of d.groups) for (const [, bs] of SEASONS) for (const [n, id] of bs) if (!g.bosses.some(b => b.enc === id)) g.bosses.push(newBoss(n, id));
@@ -60,7 +61,8 @@ function tidy(p) {
         s.title = String(s.title ?? ""); s.phase = String(s.phase ?? "");
         if (s.type === "diagram" || s.pic) { s.pic ||= { bg: "dark", h: 600 }; s.pic.objs = list(s.pic.objs); }
         else if (s.type !== "link") s.lines = list(s.lines);
-        for (const l of s.lines || []) { l.names = list(l.names).map(String); if (l.links) { l.links = list(l.links); for (const k of l.links) k.at = list(k.at); } }
+        for (const l of s.lines || []) { l.names = list(l.names).map(String); if (l.links) { l.links = list(l.links); for (const k of l.links) k.at = list(k.at); } if (l.fol) { l.fol = list(l.fol).filter(isFollow); if (!l.fol.length) delete l.fol; } }
+        for (const o of s.pic?.objs || []) if (o.fol && !(o.k === "player" && isFollow(o.fol))) delete o.fol;
       }
       for (const e of b.events) e.names = list(e.names).map(String);
       for (const c of b.custom) c.times = list(c.times);
@@ -114,9 +116,65 @@ function change(fn, bosses = [B()], players = false) {
   // Every segment is kept from the first edit on, so one does not vanish with its last box.
   for (const b of bosses) if (b && (b.segments || b.sections.length)) b.segments = segments(b);
   const out = fn();
+  for (const b of bosses) if (b) follow(b);
   for (const b of bosses) if (b) b.rev = Math.max(now(), (b.rev || 0) + 1);
   if (players) plan.data.playersRev = Math.max(now(), (plan.data.playersRev || 0) + 1);
   changed(); return out;
+}
+/* An assignment can follow a place in another box (box, row, position) and then always shows whoever is there. The name is also kept in the follower, so everything else reads it like any other.
+   diagram player: o.fol = { sec, line, i }; row: l.fol = [{ sec, line, i, name, at }], name and at say which name in the row it is, no name = nobody is there now. */
+const nameAt = (b, f) => find(b, f.sec, f.line).l?.names[f.i - 1];
+function follow(b) {
+  const rows = b.sections.flatMap(s => s.lines || []).filter(l => l.fol);
+  // Someone put in or taken out by hand ends it. So does deleting the other row.
+  for (const l of rows) {
+    const used = new Set();
+    l.fol = l.fol.filter(f => {
+      const src = find(b, f.sec, f.line).l, fits = i => !used.has(i) && l.names[i - 1] != null && key(l.names[i - 1]) === key(f.name);
+      if (f.name) {
+        const at = fits(f.at) ? f.at : l.names.findIndex((_, i) => fits(i + 1)) + 1;
+        if (at) { used.add(at); f.at = at; } else { const now = nameAt(b, f), same = now && key(now) === key(f.name); delete f.name; if (same) return false; }
+      }
+      return !!src;
+    });
+    if (!l.fol.length) delete l.fol;
+  }
+  // More than once, for followers of followers.
+  for (let n = 0, again = true; again && n < 8; n++) {
+    again = false;
+    for (const l of rows) {
+      const slots = l.names.map((name, i) => ({ name, f: l.fol?.find(f => f.name && f.at === i + 1) }));
+      for (const f of (l.fol || []).filter(f => !f.name).sort((x, y) => (x.at || 99) - (y.at || 99))) slots.splice(Math.min((f.at || 99) - 1, slots.length), 0, { f });
+      const names = [];
+      for (let { name, f } of slots) { if (f) { name = nameAt(b, f); if (name !== f.name) again = true; if (name) { f.name = name; f.at = names.length + 1; } else delete f.name; } if (name) names.push(name); }
+      l.names = names;
+    }
+  }
+  for (const s of b.sections) for (const o of s.pic?.objs || []) if (o.fol) { if (!find(b, o.fol.sec, o.fol.line).l) delete o.fol; else { const n = nameAt(b, o.fol); n ? o.text = n : delete o.text; } }
+}
+const followOf = (l, i) => l.fol?.find(f => f.name && f.at === i + 1);
+function setFollow(l, i, to) { const f = followOf(l, i); l.fol = (l.fol || []).filter(x => x !== f); if (to) l.fol.push({ sec: to.sec, line: to.line, i: to.i, name: l.names[i], at: i + 1 }); if (!l.fol.length) delete l.fol; }
+const leadsTo = (b, l, own, n = 0) => l === own || n > 8 || (l.fol || []).some(f => { const x = find(b, f.sec, f.line).l; return x && leadsTo(b, x, own, n + 1); });
+const rowName = (s, l) => l.label || (s.lines.length > 1 ? "Row " + (s.lines.indexOf(l) + 1) : "");
+function placeText(b, f) { const { s, l } = find(b, f.sec, f.line); if (!l) return "?"; const r = rowName(s, l); return s.title + (r ? ": " + (l.label ? r : r.toLowerCase()) : "") + (l.names.length > 1 || f.i > 1 ? ", place " + f.i : ""); }
+// Which place in another box an assignment follows. name: who it is now, own: its row, if it is in one.
+function followSub(b, name, now, own, set) {
+  const rad = (t, p) => RAD(t, () => !!now && now.sec === p.sec && now.line === p.line && now.i === p.i, () => set(p)), here = [];
+  const boxes = b.sections.map(s => ({ s, rows: (s.lines || []).filter(l => !own || !leadsTo(b, l, own)).map(l => ({ l, places: Array.from({ length: Math.max(1, l.names.length) }, (_, i) => ({ sec: s.id, line: l.id, i: i + 1 })) })) })).filter(x => x.rows.length);
+  for (const { rows } of boxes) for (const { l, places } of rows) for (const p of places) if (name && l.names[p.i - 1] && key(l.names[p.i - 1]) === key(name)) here.push(p);
+  const who = (l, p) => l.names[p.i - 1] ? cname(l.names[p.i - 1]) : `<span class="dim">nobody yet</span>`;
+  return [RAD("Nothing", () => !now, () => set()), ...(here.length ? ["-", { title: `Where ${esc(nm(name))} is now` }, ...here.map(p => rad(esc(placeText(b, p)), p))] : []), "-",
+    ...(boxes.length ? boxes.map(({ s, rows }) => { const many = rows.some(r => r.places.length > 1); return SUB(esc((s.phase ? s.phase + ": " : "") + s.title), () => rows.flatMap(({ l, places }) => { const r = rowName(s, l), all = () => places.map(p => rad(`${many || !r ? "Place " + p.i : esc(r)} ${who(l, p)}`, p)); return many && r ? [SUB(esc(r), all)] : all(); })); }) : [{ title: "No other rows on this boss yet" }])];
+}
+// Makes players follow their own place in a box. Returns how many are in it; without go it only counts.
+function followBox(s, players, own, go) {
+  const used = new Set(); let n = 0;
+  for (const p of players) for (const l of (s.lines || []).filter(l => !own?.(l))) { const i = l.names.findIndex((x, i) => p.name && !used.has(l.id + ":" + i) && key(x) === key(p.name)); if (i < 0) continue; used.add(l.id + ":" + i); n++; if (go) p.set({ sec: s.id, line: l.id, i: i + 1 }); break; }
+  return n;
+}
+function followAllSub(b, players, own, go) {
+  const l = b.sections.map(s => [s, followBox(s, players, own)]).filter(x => x[1]);
+  return [...(l.length ? l.map(([s, n]) => B1(`${esc((s.phase ? s.phase + ": " : "") + s.title)} <span class="dim">${n} of ${players.length}</span>`, () => go(() => followBox(s, players, own, true)))) : [{ title: "Nobody here is in another box" }]), "-", B1("Nothing", () => go(() => players.forEach(p => p.set())))];
 }
 function changed() { dirty = true; mem.set("draft", plan); say(""); render(); }
 function takeBack() {
@@ -410,9 +468,12 @@ function segmentMenu(b, n) {
 }
 const addName = (s, l, n, at) => { if (s.type !== "kicks" && l.names.some(x => key(x) === key(n))) return; l.names.splice(at ?? l.names.length, 0, n); };
 function copySections(from, b, at) {
-  const ids = {}, rows = {};
+  const ids = {}, rows = {}, same = b.sections.includes(from[0]);
   const out = from.map(s => { const c = copy(s); c.id = ids[s.id] = newId(b); if (from.length === 1) delete c.lay; for (const l of c.lines || []) { const old = l.id; l.id = rows[old] = newId(b); } return c; });
   for (const c of out) for (const o of c.pic?.objs || []) if (o.k === "row" && rows[o.line]) { o.sec = ids[o.sec]; o.line = rows[o.line]; }
+  // What they follow stays the same when only they are copied on the same boss. On another one it ends.
+  const fol = f => rows[f.line] ? { ...f, sec: ids[f.sec], line: rows[f.line] } : same ? f : null;
+  for (const c of out) { for (const l of c.lines || []) if (l.fol) { l.fol = l.fol.map(fol).filter(Boolean); if (!l.fol.length) delete l.fol; } for (const o of c.pic?.objs || []) if (o.fol && !(o.fol = fol(o.fol))) delete o.fol; }
   b.sections.splice(at ?? b.sections.length, 0, ...out);
 }
 const find = (b, s, l) => { const S = b.sections.find(x => x.id === +s); return { s: S, l: S?.lines?.find(x => x.id === +l) }; };
@@ -441,11 +502,11 @@ function rowMenu(b, s, l) {
     CHK("Show in Your jobs", () => l.job === true, () => c(() => { l.job ? delete l.job : l.job = true; })), "-",
     B1(l.label ? "Rename row" : "Name this row", () => prompt1("Row name", l.label, v => c(() => { v ? l.label = v : delete l.label; }))),
     i > 0 && B1("Move up", () => c(() => s.lines.splice(i - 1, 0, s.lines.splice(i, 1)[0]))), i < s.lines.length - 1 && B1("Move down", () => c(() => s.lines.splice(i + 1, 0, s.lines.splice(i, 1)[0]))),
-    B1("Duplicate row", () => c(() => s.lines.splice(i + 1, 0, { ...copy(l), id: newId(b) }))), l.names.length > 0 && B1("Clear players", () => c(() => { l.names = []; })), RED("Delete row", () => c(() => s.lines.splice(i, 1)))];
+    B1("Duplicate row", () => c(() => s.lines.splice(i + 1, 0, { ...copy(l), id: newId(b) }))), l.fol?.some(f => !f.name) && B1("Stop following empty places", () => c(() => { l.fol = l.fol.filter(f => f.name); if (!l.fol.length) delete l.fol; })), l.names.length > 0 && B1("Clear players", () => c(() => { l.names = []; })), RED("Delete row", () => c(() => s.lines.splice(i, 1)))];
 }
 function chipMenu(b, s, l, i) {
-  const n = l.names[i];
-  return [{ title: cname(n) }, SUB("Replace with", () => assignSub(b, v => change(() => { l.names[i] = v; }), true)), B1("Remove from this row", () => change(() => l.names.splice(i, 1))), B1("Swap this player out", () => swapDialog(n)), "-", ...rowMenu(b, s, l)];
+  const n = l.names[i], now = followOf(l, i);
+  return [{ title: cname(n) }, SUB("Replace with", () => assignSub(b, v => change(() => { l.names[i] = v; }), true)), SUB(now ? "Follows " + esc(placeText(b, now)) : "Follow", () => followSub(b, n, now, l, to => change(() => setFollow(l, i, to)))), B1("Remove from this row", () => change(() => l.names.splice(i, 1))), B1("Swap this player out", () => swapDialog(n)), "-", ...rowMenu(b, s, l)];
 }
 function boxMenu(b, s) {
   const c = fn => change(fn, [b]), tl = timeline(b), all = () => s.lines.length > 0 && s.lines.every(l => l.job);
@@ -453,6 +514,7 @@ function boxMenu(b, s) {
   return [{ title: esc(s.title) }, B1("Rename", () => prompt1("Box title", s.title, v => v && c(() => { s.title = v; }))),
     SUB("Segment", () => [...segments(b).filter(Boolean).map(p => RAD(esc(p), () => s.phase === p, () => c(() => { s.phase = p; }))), RAD("None", () => !s.phase, () => c(() => { s.phase = ""; })), B1("New segment", () => newSegment(b, s.phase, n => c(() => { s.phase = n; })))]),
     ...(s.lines ? [B1("Add row", () => c(() => s.lines.push(newLine(b)))), CHK("Show all rows in Your jobs", all, () => { const on = !all(); c(() => s.lines.forEach(l => { on ? l.job = true : delete l.job; })); }),
+      SUB("Everyone here follows", () => followAllSub(b, s.lines.flatMap(l => l.names.map((name, i) => ({ name, set: to => setFollow(l, i, to) }))), l => s.lines.some(m => leadsTo(b, l, m)), c)),
       SUB("Type", () => TYPES.map(([k, t]) => RAD(t, () => s.type === k, () => c(() => { s.type = k; })))),
       SUB("Link all rows to a spell", () => castSub(tl, (a, n) => c(() => s.lines.forEach(l => { if (hasLink(l, a, n) < 0) toggleLink(l, a, n); })), null, a => [B1("In order: row 1 = cast 1, row 2 = cast 2", () => c(() => s.lines.forEach((l, i) => { if (a.casts.some(x => x.n === i + 1) && hasLink(l, a, i + 1) < 0) toggleLink(l, a, i + 1); })))]))]
       : s.pic ? [B1("Open diagram", () => openDiagram(s.id))] : [B1("Change link", () => prompt1("Web link", s.value, v => c(() => { s.value = v; })))]), "-",
@@ -477,7 +539,7 @@ function swapOnBoss(b, out, inn) {
   const trade = onRoster(b, out) >= 0 && onRoster(b, inn) >= 0, op = person(out), ip = person(inn); let n = 0;
   const is = (t, k, p) => key(t) === k || p?.nick && key(t) === p.nick.toLowerCase() && !chars.has(key(t));
   const conv = t => { const to = is(t, ok, op) ? inn : trade && is(t, ik, ip) ? out : null; if (!to) return t; n++; return base(t)[1] ? to : nm(to); };
-  for (const s of b.sections) { for (const l of s.lines || []) l.names = l.names.map(conv); for (const o of s.pic?.objs || []) if (o.k === "player" && o.text) o.text = conv(o.text); }
+  for (const s of b.sections) { for (const l of s.lines || []) { l.names = l.names.map(conv); const k = n; for (const f of l.fol || []) if (f.name) f.name = conv(f.name); n = k; } for (const o of s.pic?.objs || []) if (o.k === "player" && o.text) o.text = conv(o.text); }
   if (!trade) b.roster = b.roster.map(x => key(x) === ok ? (n++, inn) : x);
   return n;
 }
@@ -591,7 +653,7 @@ function boxHtml(b, s, tl) {
     const f = selRow(b), ex = [];
     if (l.note) ex.push(`<span class="note">${esc(l.note)}</span>`);
     for (const k of l.links || []) ex.push(`${spellImg(k.spell, "ic")} <span class="lk">${esc(linkText(k, tl))}</span>${l.mute ? ` <span class="dim">(no reminder)</span>` : ""}`);
-    return `<div class="row${l.job ? " job" : ""}${edit && f.l === l ? " sel" : ""}" data-a="row" data-m="row" data-l="${+l.id}"><div class="nm">${l.label ? `<span class="lb">${esc(l.label)}</span>` : ""}<span class="chips">${l.names.map((n, i) => `<span class="chip" data-a="row" data-m="chip" data-d="chip" data-i="${i}">${nameText(n)}</span>`).join("") || `<span class="none1">${edit ? "Nobody yet" : ""}</span>`}</span></div>${ex.length ? `<div class="ex">${ex.join("<br>")}</div>` : ""}</div>`;
+    return `<div class="row${l.job ? " job" : ""}${edit && f.l === l ? " sel" : ""}" data-a="row" data-m="row" data-l="${+l.id}"><div class="nm">${l.label ? `<span class="lb">${esc(l.label)}</span>` : ""}<span class="chips">${l.names.map((n, i) => `<span class="chip" data-a="row" data-m="chip" data-d="chip" data-i="${i}">${edit && followOf(l, i) ? `<span class="fw">&raquo;</span>` : ""}${nameText(n)}</span>`).join("") || `<span class="none1">${edit ? "Nobody yet" : ""}</span>`}</span></div>${ex.length ? `<div class="ex">${ex.join("<br>")}</div>` : ""}</div>`;
   }).join("");
   return `<div class="card" data-s="${+s.id}">${head}${body}${edit ? `<div class="grip" data-d="size"></div>` : ""}</div>`;
 }
@@ -680,6 +742,7 @@ function picture(b, s, live) {
       case "icon": return at(size, spellImg(num(o.n, 0)));
       case "num": return at(size + `background:${rgb(o.c)};border-radius:50%;display:grid;place-items:center;font-size:${u(S * .6)};text-shadow:0 0 2px #000,0 0 2px #000`, Math.floor(num(o.n, 1)));
       case "player": {
+        if (o.fol && !o.text) { if (!live) return ""; o = { ...o, text: "nobody" }; }
         const c = cls(o.text || "?"), f = num(o.f, Math.max(10, S * .42)), name = o.show === "icon" ? "" : nameText(o.text || "?");
         if (o.show === "name") return word(f, num(o.a, .5), name);
         return at(size, (c ? classImg(c) : `<div style="width:100%;height:100%;border-radius:50%;background:${color(o.text || "")}"></div>`) + `<span class="n" style="font-size:${u(f)}">${name}</span>`);
@@ -707,10 +770,21 @@ function picture(b, s, live) {
 let dia = null; // { enc, group, id, sel, moveBg }
 const diaNow = () => { const b = dia && B(dia.enc, plan.data.groups[dia.group - 1]), s = b?.sections.find(x => x.id === dia.id && x.pic); return s ? { b, s, p: s.pic, o: s.pic.objs[dia.sel] } : null; };
 const TURNS = { box: 1, cone: 1, mark: 1, boss: 1, icon: 1 }, COLORED = { disc: 1, ring: 1, box: 1, cone: 1, arrow: 1, num: 1, text: 1 }, SHAPES = { disc: 1, ring: 1, box: 1, cone: 1, arrow: 1 };
+// dia.sel: the selected object. dia.also: every selected one, when it is more than one.
+const chooseMany = l => { dia.sel = l[0] ?? null; dia.also = l.length > 1 ? new Set(l) : null; };
+const chosen = () => (dia.also ? [...dia.also] : dia.sel != null ? [dia.sel] : []).sort((x, y) => x - y);
+const isChosen = i => dia.sel === i || !!dia.also?.has(i);
+const takeChosen = p => { const l = chosen(), out = l.map(i => p.objs[i]); p.objs = p.objs.filter((_, i) => !l.includes(i)); return out; };
+const DO = {
+  copy: p => chooseMany(chosen().map(i => { const n = copy(p.objs[i]); n.x += 30; n.y += 30; if (n.x2 != null) { n.x2 += 30; n.y2 += 30; } if (n.k === "num") n.n++; return p.objs.push(n) - 1; })),
+  front: p => { const t = takeChosen(p); chooseMany(t.map(o => p.objs.push(o) - 1)); }, back: p => { const t = takeChosen(p); p.objs.unshift(...t); chooseMany(t.map((_, i) => i)); },
+  del: p => { takeChosen(p); chooseMany([]); },
+};
+const doMenu = () => [B1("Duplicate", () => diaChange(DO.copy)), B1("Bring to front", () => diaChange(DO.front)), B1("Send to back", () => diaChange(DO.back)), RED("Delete", () => diaChange(DO.del))];
 function openDiagram(id) { dia = { enc, group, id }; render(); }
 function closeDiagram() { dia = null; $("#diagram").hidden = true; $("#diagram").innerHTML = ""; }
 const diaChange = fn => { const d = diaNow(); return change(() => fn(d.p), [d.b]); };
-function addObject(o, x, y) { diaChange(p => { const st = p.objs.length % 8 * 22; o.x = x ?? 440 + st; o.y = y ?? Math.min(p.h - 40, p.h / 2 - 60 + st); o.s ||= 60; if (o.k === "arrow") { o.x2 = o.x + 160; o.y2 = o.y; } dia.sel = p.objs.push(o) - 1; }); }
+function addObject(o, x, y) { diaChange(p => { const st = p.objs.length % 8 * 22; o.x = x ?? 440 + st; o.y = y ?? Math.min(p.h - 40, p.h / 2 - 60 + st); o.s ||= 60; if (o.k === "arrow") { o.x2 = o.x + 160; o.y2 = o.y; } chooseMany([p.objs.push(o) - 1]); }); }
 const nameSize = o => o.f || Math.max(10, o.s * .42);
 const MAKE = {
   num: () => ({ k: "num", n: diaNow().p.objs.reduce((m, o) => o.k === "num" ? Math.max(m, o.n || 0) : m, 0) + 1, s: 46, c: 3 }), disc: () => ({ k: "disc", s: 180, c: 6 }), ring: () => ({ k: "ring", s: 180, c: 2 }),
@@ -718,13 +792,13 @@ const MAKE = {
 };
 function drawDiagram() {
   const box = $("#diagram"), d = diaNow(); if (!d) { if (dia) closeDiagram(); return; }
-  if (d.o === undefined) dia.sel = null;
+  if (chosen().some(i => !d.p.objs[i])) chooseMany([]);
   const keep = $("#tools")?.scrollTop, { b, s, p } = d, narrow = innerWidth <= 820;
   const w = Math.min(narrow ? innerWidth - 42 : innerWidth - (edit ? 250 : 50), (innerHeight - 90) * 1000 / p.h, 1500);
   const art = plan.art[b.enc] || { npcs: [], spells: [] };
   const spells = [...new Set([...(art.spells.length ? [...art.spells, ...b.custom.map(c => c.spell)] : timeline(b).abilities.map(a => a.spell)), ...b.sections.flatMap(x => (x.pic?.objs || []).filter(o => o.k === "icon").map(o => o.n))])].filter(x => x > 0), npcs = new Map([...art.npcs.map(o => [o.n, o]), ...G().bosses.filter(x => x.enc === b.enc).flatMap(x => x.sections).flatMap(x => (x.pic?.objs || []).filter(o => o.k === "npc").map(o => [o.n, o]))]);
   box.hidden = false;
-  box.innerHTML = `<div id="win"><header><b>${esc(b.name)}: ${esc(s.title)}</b>${edit ? `<span class="dim small">Drag to move. Square corner: size. Round point: turn. Right-click: more. Wheel: size, Shift: turn, Ctrl: name size.</span>` : ""}${undo.length && edit ? `<button data-a="undo">Undo</button>` : ""}<button data-a="edit" class="${edit ? "on" : ""}">${edit ? "Editing" : "Edit"}</button><button data-a="dclose">Close</button></header>${edit ? `<div id="tools"><span class="w dim small">Click to add, or drag onto the picture</span><div class="w mk">${MARK.map((_, i) => `<button data-a="dmark" data-d="tool" data-n="${i + 1}" aria-label="Raid icon ${i + 1}">${markSvg(i + 1)}</button>`).join("")}</div>
+  box.innerHTML = `<div id="win"><header><b>${esc(b.name)}: ${esc(s.title)}</b>${edit ? `<span class="dim small">Drag to move, Shift-click to select several. Square corner: size. Round point: turn. Right-click: more. Wheel: size, Shift: turn, Ctrl: name size.</span>` : ""}${undo.length && edit ? `<button data-a="undo">Undo</button>` : ""}<button data-a="edit" class="${edit ? "on" : ""}">${edit ? "Editing" : "Edit"}</button><button data-a="dclose">Close</button></header>${edit ? `<div id="tools"><span class="w dim small">Click to add, or drag onto the picture</span><div class="w mk">${MARK.map((_, i) => `<button data-a="dmark" data-d="tool" data-n="${i + 1}" aria-label="Raid icon ${i + 1}">${markSvg(i + 1)}</button>`).join("")}</div>
 <button data-a="drow">Assignment</button><button data-a="dplayer">Player</button><button data-a="dadd" data-d="tool" data-k="num">Number</button><button data-a="dtext">Text</button><button data-a="dadd" data-d="tool" data-k="disc">Circle</button><button data-a="dadd" data-d="tool" data-k="ring">Ring</button><button data-a="dadd" data-d="tool" data-k="box">Box</button><button data-a="dadd" data-d="tool" data-k="cone">Cone</button><button data-a="dadd" data-d="tool" data-k="arrow">Arrow</button><button data-a="dspell">Other spell</button>
 <span class="w dim small">Picture</span><button data-a="dbg">Background</button><button data-a="dmove" class="${dia.moveBg ? "on" : ""}">Move it</button>${spells.length + npcs.size ? `<span class="w dim small">${esc(b.name)}</span><div class="w sp">${[...npcs.values()].map(o => `<button data-a="dnpc" data-d="tool" data-n="${+o.n}" title="${esc(o.text)}"><img alt="" src="https://wow.zamimg.com/modelviewer/live/webthumbs/npc/${o.n % 256}/${+o.n}.webp" draggable="false" onerror="this.replaceWith(this.parentNode.title.slice(0, 5))"></button>`).join("")}${spells.map(x => `<button data-a="dicon" data-d="tool" data-n="${+x}" title="${esc(spellName(x))}">${spellImg(x)}</button>`).join("")}</div>` : ""}</div>` : ""}<div id="canvas" style="width:${w}px"><div class="pic" data-d="canvas" style="aspect-ratio:1000/${p.h}">${picture(b, s, edit)}</div></div></div>`;
   if (keep) $("#tools") && ($("#tools").scrollTop = keep);
@@ -733,7 +807,16 @@ function drawDiagram() {
 function handles() {
   const c = $("#canvas"), d = diaNow(); if (!c) return; c.querySelectorAll(".hd,.ol").forEach(x => x.remove());
   const o = d?.o; if (!o || !edit || dia.moveBg) return;
-  const k = c.clientWidth / 1000, put = (n, x, y, cl, title) => { const h = document.createElement("div"); h.className = "hd " + cl; h.dataset.d = "h"; h.dataset.h = n; h.title = title; h.style.left = x * k + "px"; h.style.top = y * k + "px"; c.append(h); };
+  const k = c.clientWidth / 1000;
+  if (dia.also) {
+    for (const i of chosen()) {
+      const o = d.p.objs[i], el = c.querySelector(`.o[data-o="${i}"]`), ol = document.createElement("div"), g = o.k === "arrow"; if (!el && !g) continue;
+      const w = g ? Math.abs(o.x2 - o.x) * k + 16 : el.offsetWidth + 4, h = g ? Math.abs(o.y2 - o.y) * k + 16 : el.offsetHeight + 4;
+      ol.className = "ol"; ol.style.cssText = `left:${(g ? (o.x + o.x2) / 2 : o.x) * k}px;top:${(g ? (o.y + o.y2) / 2 : o.y) * k}px;width:${w}px;height:${h}px;--r:${TURNS[o.k] ? num(o.r, 0) : 0}deg`; c.append(ol);
+    }
+    return;
+  }
+  const put = (n, x, y, cl, title) => { const h = document.createElement("div"); h.className = "hd " + cl; h.dataset.d = "h"; h.dataset.h = n; h.title = title; h.style.left = x * k + "px"; h.style.top = y * k + "px"; c.append(h); };
   if (o.k === "arrow") { put("tail", o.x, o.y, "rd", "Drag to aim"); put("tip", o.x2, o.y2, "rd", "Drag to aim"); return; }
   const el = c.querySelector(`.o[data-o="${dia.sel}"]`); if (!el) return;
   const w = el.offsetWidth / k, h = el.offsetHeight / k, r = TURNS[o.k] ? num(o.r, 0) : 0, a = r * Math.PI / 180, cos = Math.cos(a), sin = Math.sin(a);
@@ -750,8 +833,17 @@ function dragObject(e, apply) {
     d.p.objs[i] = cp; c.querySelector(".pic").innerHTML = picture(d.b, d.s, true); handles(); d.p.objs[i] = o;
   }, (ev, moved) => { if (cp && moved) diaChange(p => { p.objs[i] = cp; }); else if (cp) drawDiagram(); });
 }
+// Moves everything selected together, as far as all of it stays on the picture. click: released without moving.
+function dragChosen(e, click) {
+  const d = diaNow(), c = $("#canvas"), k = 1000 / c.getBoundingClientRect().width, l = chosen(), was = d.p.objs, X = l.map(i => was[i].x), Y = l.map(i => was[i].y); let now;
+  const within = (v, lo, hi) => Math.max(Math.min(0, lo), Math.min(Math.max(0, hi), v));
+  drag(e, ev => {
+    const dx = within((ev.clientX - e.clientX) * k, -Math.min(...X), 1000 - Math.max(...X)), dy = within((ev.clientY - e.clientY) * k, -Math.min(...Y), d.p.h - Math.max(...Y));
+    now = was.map((o, i) => l.includes(i) ? { ...o, x: o.x + dx, y: o.y + dy, ...(o.x2 != null ? { x2: o.x2 + dx, y2: o.y2 + dy } : {}) } : o);
+    d.p.objs = now; c.querySelector(".pic").innerHTML = picture(d.b, d.s, true); handles(); d.p.objs = was;
+  }, (ev, moved) => { if (now && moved) diaChange(p => { p.objs = now; }); else if (now) drawDiagram(); else click?.(); });
+}
 const APPLY = {
-  move: (c, o, x, y, x0, y0) => { const h = diaNow().p.h; c.x = clamp(o.x + x - x0, 0, 1000); c.y = clamp(o.y + y - y0, 0, h); if (o.x2 != null) { c.x2 = o.x2 + c.x - o.x; c.y2 = o.y2 + c.y - o.y; } },
   tip: (c, o, x, y) => { c.x2 = x; c.y2 = y; }, tail: (c, o, x, y) => { c.x = x; c.y = y; },
   turn: (c, o, x, y, x0, y0, ev) => { const st = ev.shiftKey ? 15 : 1; c.r = (Math.round(Math.atan2(x - o.x, o.y - y) * 180 / Math.PI / st) * st + 360) % 360; },
   size: (c, o, x, y, x0, y0) => {
@@ -760,9 +852,11 @@ const APPLY = {
   },
 };
 function objectMenu(o) {
-  const c = fn => diaChange(fn), i = dia.sel;
+  const c = fn => diaChange(fn);
   return [o.k === "text" && B1("Change text", () => prompt1("Text", o.text, v => v && c(() => { o.text = v; }))), o.k === "num" && B1("Change number", () => prompt1("Number", o.n, v => isFinite(v) && v !== "" && c(() => { o.n = +v; }))),
-    ...(o.k === "player" ? [SUB("Change player", () => assignSub(diaNow().b, n => c(() => { o.text = n; }))),
+    ...(o.k === "player" ? [SUB("Change player", () => assignSub(diaNow().b, n => c(() => { o.text = n; delete o.fol; }))),
+      SUB(o.fol ? "Follows " + esc(placeText(diaNow().b, o.fol)) : "Follow", () => followSub(diaNow().b, o.text, o.fol, null, to => c(() => { to ? o.fol = to : delete o.fol; }))),
+      SUB("Every player here follows", () => followAllSub(diaNow().b, diaNow().p.objs.filter(x => x.k === "player").map(x => ({ name: x.text, set: to => { to ? x.fol = to : delete x.fol; } })), null, c)),
       SUB("Show", () => [["Icon and name"], ["Only the icon", "icon"], ["Only the name", "name"]].map(([t, v]) => RAD(t, () => o.show === v, () => c(() => { v ? o.show = v : delete o.show; })))),
       o.show !== "icon" && SUB("Name size", () => [RAD("Follows the icon", () => !o.f, () => c(() => { delete o.f; })), ...[12, 16, 20, 24, 30, 36, 48, 64].map(n => RAD(String(n), () => o.f === n, () => c(() => { o.f = n; }))), B1("Other", () => prompt1("Name size", Math.round(nameSize(o)), v => +v && c(() => { o.f = clamp(+v, 8, 90); }), "From 8 to 90. You can also hold Ctrl and turn the mouse wheel over a player."))]),
       B1("Use this look for every player here", () => c(p => p.objs.forEach(x => { if (x.k === "player") { for (const k of ["show", "f"]) o[k] ? x[k] = o[k] : delete x[k]; x.s = o.s; } })))] : []),
@@ -770,8 +864,7 @@ function objectMenu(o) {
     COLORED[o.k] && SUB("Color", () => COLORS.map((_, n) => RAD(`<span style="display:inline-block;width:22px;height:11px;background:${rgb(n + 1)}"></span> ${CNAMES[n]}`, () => (o.c || 1) === n + 1, () => c(() => { o.c = n + 1; })))),
     SHAPES[o.k] && SUB("See-through", () => [.15, .3, .45, .7, 1].map(a => RAD(Math.round(a * 100) + "% solid", () => (o.a || .45) === a, () => c(() => { o.a = a; })))),
     TURNS[o.k] && SUB("Rotate to", () => [0, 45, 90, 135, 180, 225, 270, 315].map(r => RAD(r + " degrees", () => (o.r || 0) === r, () => c(() => { o.r = r; })))),
-    B1("Duplicate", () => c(p => { const n = copy(o); n.x += 30; n.y += 30; if (n.x2 != null) { n.x2 += 30; n.y2 += 30; } if (n.k === "num") n.n++; dia.sel = p.objs.push(n) - 1; })),
-    B1("Bring to front", () => c(p => { p.objs.push(p.objs.splice(i, 1)[0]); dia.sel = p.objs.length - 1; })), B1("Send to back", () => c(p => { p.objs.unshift(p.objs.splice(i, 1)[0]); dia.sel = 0; })), RED("Delete", () => c(p => { p.objs.splice(i, 1); dia.sel = null; }))];
+    ...doMenu()];
 }
 function backgroundSub() {
   const { b } = diaNow(), set = (bg, h) => () => diaChange(p => { p.bg = bg; delete p.z; delete p.bx; delete p.by; if (h) p.h = h; });
@@ -1145,7 +1238,7 @@ const ACT = {
   dclose: closeDiagram, dmark: d => addObject(toolObject(d)), dicon: d => addObject(toolObject(d)), dnpc: (d, el) => addObject(toolObject({ ...d, title: el.title })), dadd: d => addObject(toolObject(d)),
   dtext: () => prompt1("Text", "", v => v && addObject({ k: "text", text: v, s: 46 })), dspell: () => prompt1("Spell ID", "", v => +v && addObject({ k: "icon", n: +v, s: 60 }), "The number in the spell's Wowhead address."),
   dplayer(d, el) { const like = diaNow().p.objs.filter(o => o.k === "player").at(-1) || {}; menu(...under(el), assignSub(diaNow().b, n => addObject({ k: "player", text: n, s: like.s || 44, ...(like.show ? { show: like.show } : {}), ...(like.f ? { f: like.f } : {}) }))); },
-  drow(d, el) { const { b } = diaNow(), ss = b.sections.filter(s => s.lines?.length); menu(...under(el), ss.length ? ss.map(s => SUB(esc((s.phase ? s.phase + ": " : "") + s.title), () => [s.lines.length > 1 && B1("All rows", () => diaChange(p => { s.lines.forEach((l, i) => p.objs.push({ k: "row", x: 120 + Math.floor(i / 10) * 180, y: 50 + i % 10 * Math.min(55, (p.h - 60) / 10), s: 32, sec: s.id, line: l.id })); dia.sel = p.objs.length - 1; })), ...s.lines.map((l, i) => B1(`${esc(l.label || "Row " + (i + 1))} <span class="dim">${esc(l.names.slice(0, 3).map(nm).join(", "))}</span>`, () => addObject({ k: "row", s: 36, sec: s.id, line: l.id })))])) : [{ title: "This boss has no assignment rows yet" }]); },
+  drow(d, el) { const { b } = diaNow(), ss = b.sections.filter(s => s.lines?.length); menu(...under(el), ss.length ? ss.map(s => SUB(esc((s.phase ? s.phase + ": " : "") + s.title), () => [s.lines.length > 1 && B1("All rows", () => diaChange(p => { s.lines.forEach((l, i) => p.objs.push({ k: "row", x: 120 + Math.floor(i / 10) * 180, y: 50 + i % 10 * Math.min(55, (p.h - 60) / 10), s: 32, sec: s.id, line: l.id })); chooseMany([p.objs.length - 1]); })), ...s.lines.map((l, i) => B1(`${esc(l.label || "Row " + (i + 1))} <span class="dim">${esc(l.names.slice(0, 3).map(nm).join(", "))}</span>`, () => addObject({ k: "row", s: 36, sec: s.id, line: l.id })))])) : [{ title: "This boss has no assignment rows yet" }]); },
   dbg: (d, el) => menu(...under(el), backgroundSub()), dmove() { dia.moveBg = !dia.moveBg; drawDiagram(); },
 };
 const MENU = {
@@ -1182,7 +1275,10 @@ const DRAG = {
   canvas(e) {
     const d = diaNow(), c = $("#canvas"), k = 1000 / c.clientWidth, p = d.p;
     if (dia.moveBg) { const x0 = p.bx || 0, y0 = p.by || 0, im = c.querySelector(".pic>img"); let x = x0, y = y0; return drag(e, ev => { x = x0 + (ev.clientX - e.clientX) * k; y = y0 + (ev.clientY - e.clientY) * k; if (im) { im.style.left = u(x); im.style.top = u(y); } }, (ev, m) => m && diaChange(q => { q.bx = x; q.by = y; })); }
-    const o = e.target.closest("[data-o]"); dia.sel = o ? +o.dataset.o : null; handles(); if (o) dragObject(e, APPLY.move);
+    const el = e.target.closest("[data-o]"), i = el ? +el.dataset.o : null;
+    if (i == null) { if (!e.shiftKey) { chooseMany([]); handles(); } return; }
+    if (e.shiftKey) chooseMany(isChosen(i) ? chosen().filter(x => x !== i) : [i, ...chosen()]); else if (!isChosen(i)) chooseMany([i]);
+    handles(); if (isChosen(i)) dragChosen(e, () => { if (!e.shiftKey && dia?.also) { chooseMany([i]); handles(); } });
   },
   pp(e, el) {
     const ps = plan.data.players, p = ps[el.closest(".pp").dataset.p];
@@ -1211,7 +1307,7 @@ document.addEventListener("click", e => {
 });
 function context(e) {
   if (e.target.closest(".menu,.dlg,input,textarea,a")) return false;
-  if (dia) { const o = e.target.closest?.("#canvas [data-o]"); if (o && edit) { dia.sel = +o.dataset.o; handles(); menu(e.clientX, e.clientY, objectMenu(diaNow().o)); } return true; }
+  if (dia) { const o = e.target.closest?.("#canvas [data-o]"); if (o && edit) { if (!isChosen(+o.dataset.o)) chooseMany([+o.dataset.o]); handles(); menu(e.clientX, e.clientY, dia.also ? [{ title: dia.also.size + " selected" }, ...doMenu()] : objectMenu(diaNow().o)); } return true; }
   const el = e.target.closest("[data-m]"); if (!el || !plan) return false;
   if (!edit && !canSave()) return false;
   if (edit && (el.dataset.m === "row" || el.dataset.m === "chip")) { const { s, l } = secOf(el); pickRow(s, l); const { clientX, clientY } = e, i = el.dataset.i; render(); menu(clientX, clientY, i != null ? chipMenu(B(), s, l, +i) : rowMenu(B(), s, l)); return true; }
@@ -1232,19 +1328,19 @@ document.addEventListener("pointerover", e => { const el = e.target.closest?.(".
 document.addEventListener("wheel", e => {
   if (!dia || !edit || !e.target.closest("#canvas")) return; e.preventDefault(); const up = e.deltaY < 0, f = up ? 1.1 : 1 / 1.1, c = $("#canvas"), k = 1000 / c.clientWidth;
   if (dia.moveBg) { const r = c.getBoundingClientRect(), x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k; return diaChange(p => { const o = p.z || 1, z = clamp(o * (up ? 1.15 : 1 / 1.15), .2, 12); p.bx = x - (x - (p.bx || 0)) * z / o; p.by = y - (y - (p.by || 0)) * z / o; p.z = z; }); }
-  const el = e.target.closest("[data-o]"); if (!el) return; dia.sel = +el.dataset.o;
-  diaChange(p => {
-    const o = p.objs[dia.sel];
+  const el = e.target.closest("[data-o]"); if (!el) return; if (!isChosen(+el.dataset.o)) chooseMany([+el.dataset.o]);
+  diaChange(p => { for (const i of chosen()) {
+    const o = p.objs[i];
     if (e.ctrlKey && o.k === "player" && o.show !== "icon") o.f = clamp(Math.round(nameSize(o) * f * 2) / 2, 8, 90);
     else if (e.shiftKey && TURNS[o.k]) o.r = ((o.r || 0) + (up ? 345 : 15)) % 360;
     else if (o.k === "box") { o.w = clamp((o.w || 200) * f, 10, 1500); o.h = clamp((o.h || 100) * f, 10, 1500); } else { o.s = clamp(o.s * f, 8, 1200); if (o.show === "name" && o.f) o.f = clamp(o.f * f, 8, 90); }
-  });
+  } });
 }, { passive: false });
 document.addEventListener("keydown", e => {
   if (e.target.closest?.("input,textarea,select")) return;
   if (e.key === "Escape") { if (menus.length) closeMenus(); else if (dia) closeDiagram(); }
   if ((e.ctrlKey || e.metaKey) && e.key === "z" && undo.length) { e.preventDefault(); takeBack(); }
-  if (e.key === "Delete" && dia && edit && diaNow()?.o) diaChange(p => { p.objs.splice(dia.sel, 1); dia.sel = null; });
+  if (e.key === "Delete" && dia && edit && diaNow()?.o) diaChange(DO.del);
 });
 document.addEventListener("change", e => { if (e.target.id === "me") { me = e.target.value; mem.set("me", me || null); render(); } });
 let sized; addEventListener("resize", () => { clearTimeout(sized); sized = setTimeout(() => plan && render(), 120); });
