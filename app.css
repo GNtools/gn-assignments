@@ -184,3 +184,4 @@ button,select{height:34px}.fold{height:26px;width:28px}.bh button{height:26px}
 .menu>div{padding-top:8px;padding-bottom:8px}input,select,textarea{font-size:16px!important}
 #win{grid-template-columns:minmax(0,1fr);width:100%}#win header{grid-column:1;flex-wrap:wrap}#tools{width:auto;max-height:30dvh;order:3}
 }
+.parts{display:flex;flex-wrap:wrap;gap:6px 18px;margin:0 0 8px}.parts label{display:flex;gap:6px;align-items:center;cursor:pointer}.dlg .parts input{width:auto;margin:0}.dlg button:disabled{opacity:.4}
