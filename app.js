@@ -45,6 +45,7 @@ function tidy(p) {
   if (!p || !p.data || p.data.v !== 2 || !list(p.data.groups).length) return null;
   const d = p.data;
   d.players = list(d.players); d.groups = list(d.groups);
+  if (d.order) { d.order = list(d.order).map(Number).filter(x => x > 0); d.orderRev = +d.orderRev || 1; }
   for (const x of d.players) { x.chars = list(x.chars).map(String); delete x.rows; x.sub = Math.floor(+x.sub); if (!(x.sub >= 1 && x.sub <= 8)) delete x.sub; x.at = Math.floor(+x.at); if (!(x.at >= 1 && x.at <= 5)) delete x.at; }
   for (const g of d.groups) {
     g.bosses = list(g.bosses);
@@ -74,7 +75,15 @@ const G = () => plan.data.groups[group - 1];
 const B = (id = enc, g = G()) => g && g.bosses.find(b => b.enc === id && !b.gone);
 const seasonOf = b => { const i = SEASONS.findIndex(s => s[1].some(x => x[1] === b.enc)); return i >= 0 ? i + 1 : SEASONS[(b.season || 1) - 1] ? b.season || 1 : 1; };
 const season = () => B() ? seasonOf(B()) : 1;
-const seasonBosses = (n = season(), g = G()) => g.bosses.filter(b => !b.gone && seasonOf(b) === n);
+// In the order the planner gave them (data.order, the same for every group). Others come after, as they are in the plan.
+const seasonBosses = (n = season(), g = G()) => { const o = plan.data.order || [], at = b => { const i = o.indexOf(b.enc); return i < 0 ? o.length + g.bosses.indexOf(b) : i; }; return g.bosses.filter(b => !b.gone && seasonOf(b) === n).sort((a, b) => at(a) - at(b)); };
+function moveBoss(id, to) {
+  const bs = seasonBosses(), from = bs.findIndex(b => b.enc === id), over = bs.findIndex(b => b.enc === to); if (from < 0 || over < 0 || from === over) return;
+  change(() => {
+    const d = plan.data, o = [...new Set([...(d.order || []), ...G().bosses.map(b => b.enc), ...d.groups.flatMap(g => g.bosses.map(b => b.enc))])].filter(x => x !== id);
+    o.splice(o.indexOf(to) + (over > from ? 1 : 0), 0, id); d.order = o; d.orderRev = Math.max(now(), (d.orderRev || 0) + 1);
+  }, []);
+}
 
 // Newest version of each boss wins, as in the game. Returns how many changed.
 function merge(into, from) {
@@ -88,6 +97,7 @@ function merge(into, from) {
     if (from.playersRev > into.playersRev) mine.name = g.name;
   });
   if (from.playersRev > into.playersRev) { into.players = from.players; into.playersRev = from.playersRev; into.difficulty = from.difficulty; n++; }
+  if ((from.orderRev || 0) > (into.orderRev || 0)) { into.order = from.order; into.orderRev = from.orderRev; n++; }
   return n;
 }
 function mergePlan(into, from) {
@@ -111,6 +121,7 @@ function changed() { dirty = true; mem.set("draft", plan); say(""); render(); }
 function takeBack() {
   const was = undo.pop(); if (!was) return;
   const cur = plan.data; plan.data = was;
+  if (cur.orderRev !== was.orderRev) { was.orderRev = Math.max(now(), (cur.orderRev || 0) + 1); was.order ||= []; }
   // What comes back still has to count as the newest.
   was.groups.forEach((g, i) => g.bosses.forEach(b => { const c = cur.groups[i]?.bosses.find(x => x.enc === b.enc); if (c && c.rev !== b.rev) b.rev = Math.max(now(), c.rev + 1); }));
   if (cur.playersRev !== was.playersRev) was.playersRev = Math.max(now(), cur.playersRev + 1);
@@ -996,7 +1007,7 @@ const cellMenu = (b, p) => [{ title: `${esc(personName(p))}, ${esc(b.name)}` }, 
   B1("On every boss of this season", () => { const bs = seasonBosses(seasonOf(b)).filter(x => !inOn(x, p).length), c = inOn(b, p)[0] || p.chars[0]; if (c && bs.length) change(() => bs.forEach(x => x.roster.push(c)), bs); })];
 function rosterPage(b) {
   const bs = seasonBosses(), ps = plan.data.players;
-  $("#main").innerHTML = `<div class="split"><div class="mx" style="--n:${bs.length}"><table><thead><tr><th><span class="dim small">${edit ? "Click a box to put someone in or take them out." : "Who is in on which boss"}</span></th>${bs.map(x => `<th><button data-a="boss" data-enc="${+x.enc}" class="${x === b ? "on" : ""}">${esc(x.name).replace("(", "<br>(")}<br><span class="dim">${x.roster.length}</span></button></th>`).join("")}</tr></thead><tbody>${ROLES.map(([r, label]) => { const l = ps.filter(p => (p.role || "range") === r); return l.length ? `<tr class="g"><td colspan="${bs.length + 1}">${label} <span class="dim">${l.length}</span></td></tr>` + l.map(p => { const on = bs.map(x => inOn(x, p)), n = on.filter(x => x.length).length; return `<tr class="${p === mine ? "me" : ""}"><td>${esc(personName(p))}${n ? `<i>${n}/${bs.length}</i>` : ""}</td>${on.map((c, i) => `<td data-a="cell" data-m="cell" data-p="${ps.indexOf(p)}" data-enc="${+bs[i].enc}" class="${c.length ? "in" : ""}${bs[i] === b ? " col" : ""}">${c.length ? cname(c[0]) + (c.length > 1 ? " +" : "") : ""}</td>`).join("")}</tr>`; }).join("") : ""; }).join("")}</tbody></table></div>${rosterPanel(b)}</div>`;
+  $("#main").innerHTML = `<div class="split"><div class="mx" style="--n:${bs.length}"><table><thead><tr><th><span class="dim small">${edit ? "Click a box to put someone in or take them out. Drag a boss to change the order." : "Who is in on which boss"}</span></th>${bs.map(x => `<th><button data-a="boss" data-d="boss" data-enc="${+x.enc}" class="${x === b ? "on" : ""}">${esc(x.name).replace("(", "<br>(")}<br><span class="dim">${x.roster.length}</span></button></th>`).join("")}</tr></thead><tbody>${ROLES.map(([r, label]) => { const l = ps.filter(p => (p.role || "range") === r); return l.length ? `<tr class="g"><td colspan="${bs.length + 1}">${label} <span class="dim">${l.length}</span></td></tr>` + l.map(p => { const on = bs.map(x => inOn(x, p)), n = on.filter(x => x.length).length; return `<tr class="${p === mine ? "me" : ""}"><td>${esc(personName(p))}${n ? `<i>${n}/${bs.length}</i>` : ""}</td>${on.map((c, i) => `<td data-a="cell" data-m="cell" data-p="${ps.indexOf(p)}" data-enc="${+bs[i].enc}" class="${c.length ? "in" : ""}${bs[i] === b ? " col" : ""}">${c.length ? cname(c[0]) + (c.length > 1 ? " +" : "") : ""}</td>`).join("")}</tr>`; }).join("") : ""; }).join("")}</tbody></table></div>${rosterPanel(b)}</div>`;
 }
 
 /* ------------------------------------------------------------------ Players tab */
@@ -1146,6 +1157,7 @@ const MENU = {
   player: d => playerMenu(B(), d.n), ev: d => T.acts[d.t].menu(), ph: d => phaseMenu(B(), +d.i), cell: d => cellMenu(B(+d.enc), plan.data.players[d.p]), pp: (d, el, e) => personMenu(plan.data.players[d.p], e), char: d => charMenu(plan.data.players[d.p], +d.c),
 };
 const DRAG = {
+  boss(e, el) { const id = +el.dataset.enc; carry(e, esc(B(id).name), to => { const t = to?.closest(".mx [data-enc]"); if (t) moveBoss(id, +t.dataset.enc); }); },
   box: (e, el) => e.target.closest("button") || arrange(e, secOf(el).s, "move"), size: (e, el) => arrange(e, secOf(el).s, "size"),
   chip(e, el) { const { s, l } = secOf(el), i = +el.dataset.i; dropName(e, l.names[i], { s, l, i }); },
   ph(e, el) {
