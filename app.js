@@ -45,12 +45,13 @@ function tidy(p) {
   if (!p || !p.data || p.data.v !== 2 || !list(p.data.groups).length) return null;
   const d = p.data;
   d.players = list(d.players); d.groups = list(d.groups);
-  for (const x of d.players) { x.chars = list(x.chars).map(String); if (x.rows) x.rows = list(x.rows).map(q => ({ name: String(q.name), spells: list(q.spells) })); }
+  for (const x of d.players) { x.chars = list(x.chars).map(String); delete x.rows; }
   for (const g of d.groups) {
     g.bosses = list(g.bosses);
     for (const b of g.bosses) {
       for (const k of ["roster", "sections", "events", "custom"]) b[k] = list(b[k]);
       if (b.phases) b.phases = list(b.phases);
+      if (b.rows) b.rows = list(b.rows).map(q => ({ name: String(q.name), spells: list(q.spells) }));
       b.extra = typeof b.extra === "string" ? b.extra : "";
       b.roster = b.roster.map(String);
       for (const s of b.sections) {
@@ -245,16 +246,14 @@ function markEarly(uses) {
     if (!left) u.early = true; else { if (left === most) next = u.at + u.cd; left--; }
   }
 }
-// Spells picked for a character, so their line is there before anything is planned. 0 = text reminders.
-const picked = name => person(name)?.rows?.find(r => key(r.name) === key(name))?.spells || [];
-function pickSpell(name, id, on) {
-  const p = person(name); if (!p) return false;
+// Spells picked for a character on one boss, so their line is there before anything is planned. 0 = text reminders.
+const picked = (b, name) => b.rows?.find(r => key(r.name) === key(name))?.spells || [];
+function pickSpell(b, name, id, on) {
   change(() => {
-    p.rows ||= []; let r = p.rows.find(r => key(r.name) === key(name)); if (!r) p.rows.push(r = { name: nm(name), spells: [] });
+    b.rows ||= []; let r = b.rows.find(r => key(r.name) === key(name)); if (!r) b.rows.push(r = { name: nm(name), spells: [] });
     if (on) r.spells.includes(id) || r.spells.push(id); else r.spells = r.spells.filter(x => x !== id);
-    p.rows = p.rows.filter(r => r.spells.length); if (!p.rows.length) delete p.rows;
-  }, [], true);
-  return true;
+    b.rows = b.rows.filter(r => r.spells.length); if (!b.rows.length) delete b.rows;
+  }, [b]);
 }
 const makeLink = (a, n) => ({ spell: a.spell, name: a.name, ph: a.ph, n, at: n ? a.casts.filter(c => c.n === n).map(c => c.t) : a.casts.map(c => c.t) });
 const hasLink = (l, a, n) => (l.links || []).findIndex(k => same(k, a) && k.n === n);
@@ -723,7 +722,7 @@ const classSpells = n => CDS[CLASSES[cls(n)]?.[0]] || [];
 const addEvent = (b, at, n, spell, text, on) => change(() => { const [ph, t] = second(timeline(b), at); b.events.push({ t, ph, names: [n], ...(spell ? { spell } : {}), ...(text ? { text } : {}), ...(on ? { on } : {}) }); });
 function spellSub(b, n, done) {
   const it = id => B1(`${spellImg(id, "ic")} ${esc(spellName(id))}`, () => done(n, id));
-  const own = [...new Set([...eventsOf(b, n).map(e => e.spell || 0), ...picked(n)])].filter(Boolean), rest = classSpells(n).filter(s => !own.includes(s[0])), more = s => s[2] === "util" || s[2] === "self";
+  const own = [...new Set([...eventsOf(b, n).map(e => e.spell || 0), ...picked(b, n)])].filter(Boolean), rest = classSpells(n).filter(s => !own.includes(s[0])), more = s => s[2] === "util" || s[2] === "self";
   return [...own.map(it), own.length > 0 && "-", ...rest.filter(s => !more(s)).map(s => it(s[0])), rest.some(more) && SUB("Utility and own defense", () => rest.filter(more).map(s => it(s[0]))), "-",
     B1("Other spell, by ID", () => prompt1("Spell ID", "", v => +v > 0 && done(n, +v), "The number in the spell's Wowhead address.")), B1("Text only", () => prompt1("Reminder text", "", v => v && done(n, null, v)))];
 }
@@ -755,21 +754,21 @@ function strays(b, n) {
 }
 // A player's spells. Lit ones have a line on the timeline.
 function spellWindow(name) {
-  const d = dialog(`<h2>${cname(name)} spells</h2><p class="dim small" data-h></p><div class="sw"></div><div class="bt"><button type="button" data-t>Text reminders</button><button type="button" data-o style="margin-right:auto">Other spell, by ID</button><button type="button" data-x>Close</button></div>`, true);
-  const hint = t => { d.$("[data-h]").textContent = t; }, HINT = "Click a spell to give it a line on the timeline, on every boss.";
+  const d = dialog(`<h2>${cname(name)} on ${esc(B().name)}</h2><p class="dim small" data-h></p><div class="sw"></div><div class="bt"><button type="button" data-t>Text reminders</button><button type="button" data-o style="margin-right:auto">Other spell, by ID</button><button type="button" data-x>Close</button></div>`, true);
+  const hint = t => { d.$("[data-h]").textContent = t; }, HINT = "Click a spell to give it a line on this boss's timeline.";
   const pick = id => {
-    const on = picked(name).includes(id); if (!on && eventsOf(B(), name).some(e => (e.spell || 0) === id)) return hint("Already planned on this boss, so its line shows until you delete those.");
-    if (!pickSpell(name, id, !on)) return hint(`Add ${nm(name)} on the Players tab first.`); draw();
+    const on = picked(B(), name).includes(id); if (!on && eventsOf(B(), name).some(e => (e.spell || 0) === id)) return hint("Already planned on this boss, so its line shows until you delete those.");
+    pickSpell(B(), name, id, !on); draw();
   };
   const draw = () => {
-    const n = {}, on = picked(name); for (const e of eventsOf(B(), name)) n[e.spell || 0] = (n[e.spell || 0] || 0) + 1;
+    const n = {}, on = picked(B(), name); for (const e of eventsOf(B(), name)) n[e.spell || 0] = (n[e.spell || 0] || 0) + 1;
     const all = classSpells(name), ids = new Set(all.map(s => s[0])), other = [...new Set([...Object.keys(n).map(Number), ...on])].filter(i => i && !ids.has(i));
     hint(all.length ? HINT : "Set this character's class on the Players tab to see its spells. You can always add one by ID.");
     const row = (t, l) => l.length ? `<span>${t}</span><div>${l.map(i => `<button type="button" class="${n[i] || on.includes(i) ? "y" : ""}" data-id="${i}" title="${esc(spellName(i))}${cdOf[i] ? `, cooldown ${time(cdOf[i])}` : ""}${n[i] ? `, ${n[i]} planned on this boss` : ""}" aria-pressed="${!!(n[i] || on.includes(i))}">${spellImg(i)}${n[i] ? `<b>${n[i]}</b>` : ""}</button>`).join("")}</div>` : "";
     d.$(".sw").innerHTML = KINDS.map(([k, t]) => row(t, all.filter(s => s[2] === k).map(s => s[0]))).join("") + row("Other", other); d.$("[data-t]").className = n[0] || on.includes(0) ? "on" : "";
   };
   d.f.onsubmit = e => e.preventDefault(); d.f.onclick = e => { const s = e.target.closest("[data-id]"); if (s) pick(+s.dataset.id); };
-  d.$("[data-t]").onclick = () => pick(0); d.$("[data-o]").onclick = () => prompt1("Spell ID", "", async v => { const id = Math.floor(+v); if (!(id > 0) || picked(name).includes(id)) return; if (!known[id] && !listed[id]) await ask(id); pick(id); }, "The number in the spell's Wowhead address.");
+  d.$("[data-t]").onclick = () => pick(0); d.$("[data-o]").onclick = () => prompt1("Spell ID", "", async v => { const id = Math.floor(+v); if (!(id > 0) || picked(B(), name).includes(id)) return; if (!known[id] && !listed[id]) await ask(id); pick(id); }, "The number in the spell's Wowhead address.");
   draw();
 }
 const SOUNDS = "01,02,03,04,05,06,07,08,09,10,5seconds321,Adds,Beam,Blue,Bomb,Boss,Boss Buffed,Break,Charge,Clear,Collect,Debuff,Dispel,Done,DropPool,DropStar,East,Feather,Fire,Fixate,Frost,Fung,Gate,Go Light,Green,HealAbsorb,Hide,Interrupt,Large,Left,Light,Linked,Macro,MindControl,Moon,Move,Next,No Star,North,Obelisk,Orange,Orb,Pillar,Purple,Ranged,Red,Right,Root,Rune,RunOut,Safe,Shroom,Skull,Small,Soak,Solo,South,Spread,Stack,Suck,Targeted,Taunt,Void,West,Yellow".split(",");
@@ -899,7 +898,7 @@ function drawTime(b = B(), can = edit || canSave(), length) {
   };
   const drawPlayer = n => {
     const uses = who.get(key(n)).sort((p, q) => p.at - q.at), by = new Map(), ord = new Map(classSpells(n).map((s, i) => [s[0], i]));
-    for (const u of uses) { const id = u.e.spell || 0; if (!by.has(id)) by.set(id, []); by.get(id).push(u); } for (const id of picked(n)) if (!by.has(id)) by.set(id, []);
+    for (const u of uses) { const id = u.e.spell || 0; if (!by.has(id)) by.set(id, []); by.get(id).push(u); } for (const id of picked(b, n)) if (!by.has(id)) by.set(id, []);
     by.forEach(l => markEarly(l)); const O = id => id ? ord.get(id) ?? 1e8 : 1e9, ids = [...by.keys()].sort((p, q) => O(p) - O(q) || p - q), k = "cd:" + key(n), shut = folded[k], col = color(n);
     dnN += `<div class="ph1" data-a="spells" data-m="player" data-n="${esc(n)}" style="background:${col}33">${ids.length ? foldBtn(k) : `<span class="fold0"></span>`}<span>${nameText(n)}</span><i>${uses.length || ""}</i></div>`;
     dn += `<i class="st" style="top:${y + 1}px;height:${ROWH - 2}px;background:${col}1a"></i>`; T.rows.push({ y, n, spell: shut && ids.length === 1 ? ids[0] : undefined });
