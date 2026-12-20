@@ -781,7 +781,18 @@ const DO = {
   del: p => { takeChosen(p); chooseMany([]); },
 };
 const doMenu = () => [B1("Duplicate", () => diaChange(DO.copy)), B1("Bring to front", () => diaChange(DO.front)), B1("Send to back", () => diaChange(DO.back)), RED("Delete", () => diaChange(DO.del))];
-function openDiagram(id) { dia = { enc, group, id }; render(); }
+function openDiagram(id) { dia = { enc, group, id, v: { z: 1, x: 0, y: 0 } }; render(); }
+// Looking closer while Edit is off. dia.v: zoom, and how far the picture is moved, in parts of the frame's width.
+function placeView() {
+  const c = $("#canvas.look"), v = dia.v; if (!c) return; const p = c.querySelector(".pic"), h = diaNow().p.h / 1000;
+  v.x = clamp(v.x, 1 - v.z, 0); v.y = clamp(v.y, h * (1 - v.z), 0); c.classList.toggle("in", v.z > 1);
+  p.style.width = v.z * 100 + "%"; p.style.left = v.x * 100 + "%"; p.style.top = v.y / h * 100 + "%";
+}
+function zoomView(e) {
+  const v = dia.v, r = $("#canvas").getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.width; let z = clamp(v.z * (e.deltaY < 0 ? 1.2 : 1 / 1.2), 1, 6); if (z < 1.01) z = 1;
+  v.x = x - (x - v.x) * z / v.z; v.y = y - (y - v.y) * z / v.z; v.z = z; placeView();
+}
+function panView(e) { const v = dia.v, w = $("#canvas").clientWidth, { x, y } = v; e.preventDefault(); drag(e, ev => { v.x = x + (ev.clientX - e.clientX) / w; v.y = y + (ev.clientY - e.clientY) / w; placeView(); }); }
 function closeDiagram() { dia = null; $("#diagram").hidden = true; $("#diagram").innerHTML = ""; }
 const diaChange = fn => { const d = diaNow(); return change(() => fn(d.p), [d.b]); };
 function addObject(o, x, y) { diaChange(p => { const st = p.objs.length % 8 * 22; o.x = x ?? 440 + st; o.y = y ?? Math.min(p.h - 40, p.h / 2 - 60 + st); o.s ||= 60; if (o.k === "arrow") { o.x2 = o.x + 160; o.y2 = o.y; } chooseMany([p.objs.push(o) - 1]); }); }
@@ -798,9 +809,10 @@ function drawDiagram() {
   const art = plan.art[b.enc] || { npcs: [], spells: [] };
   const spells = [...new Set([...(art.spells.length ? [...art.spells, ...b.custom.map(c => c.spell)] : timeline(b).abilities.map(a => a.spell)), ...b.sections.flatMap(x => (x.pic?.objs || []).filter(o => o.k === "icon").map(o => o.n))])].filter(x => x > 0), npcs = new Map([...art.npcs.map(o => [o.n, o]), ...G().bosses.filter(x => x.enc === b.enc).flatMap(x => x.sections).flatMap(x => (x.pic?.objs || []).filter(o => o.k === "npc").map(o => [o.n, o]))]);
   box.hidden = false;
-  box.innerHTML = `<div id="win"><header><b>${esc(b.name)}: ${esc(s.title)}</b>${edit ? `<span class="dim small">Drag to move, Shift-click to select several. Square corner: size. Round point: turn. Right-click: more. Wheel: size, Shift: turn, Ctrl: name size.</span>` : ""}${undo.length && edit ? `<button data-a="undo">Undo</button>` : ""}<button data-a="edit" class="${edit ? "on" : ""}">${edit ? "Editing" : "Edit"}</button><button data-a="dclose">Close</button></header>${edit ? `<div id="tools"><span class="w dim small">Click to add, or drag onto the picture</span><div class="w mk">${MARK.map((_, i) => `<button data-a="dmark" data-d="tool" data-n="${i + 1}" aria-label="Raid icon ${i + 1}">${markSvg(i + 1)}</button>`).join("")}</div>
+  box.innerHTML = `<div id="win"><header><b>${esc(b.name)}: ${esc(s.title)}</b>${edit ? `<span class="dim small">Drag to move, Shift-click to select several. Square corner: size. Round point: turn. Right-click: more. Wheel: size, Shift: turn, Ctrl: name size.</span>` : `<span class="dim small">Mouse wheel: zoom. Drag: move the view.</span>`}${undo.length && edit ? `<button data-a="undo">Undo</button>` : ""}<button data-a="edit" class="${edit ? "on" : ""}">${edit ? "Editing" : "Edit"}</button><button data-a="dclose">Close</button></header>${edit ? `<div id="tools"><span class="w dim small">Click to add, or drag onto the picture</span><div class="w mk">${MARK.map((_, i) => `<button data-a="dmark" data-d="tool" data-n="${i + 1}" aria-label="Raid icon ${i + 1}">${markSvg(i + 1)}</button>`).join("")}</div>
 <button data-a="drow">Assignment</button><button data-a="dplayer">Player</button><button data-a="dadd" data-d="tool" data-k="num">Number</button><button data-a="dtext">Text</button><button data-a="dadd" data-d="tool" data-k="disc">Circle</button><button data-a="dadd" data-d="tool" data-k="ring">Ring</button><button data-a="dadd" data-d="tool" data-k="box">Box</button><button data-a="dadd" data-d="tool" data-k="cone">Cone</button><button data-a="dadd" data-d="tool" data-k="arrow">Arrow</button><button data-a="dspell">Other spell</button>
-<span class="w dim small">Picture</span><button data-a="dbg">Background</button><button data-a="dmove" class="${dia.moveBg ? "on" : ""}">Move it</button>${spells.length + npcs.size ? `<span class="w dim small">${esc(b.name)}</span><div class="w sp">${[...npcs.values()].map(o => `<button data-a="dnpc" data-d="tool" data-n="${+o.n}" title="${esc(o.text)}"><img alt="" src="https://wow.zamimg.com/modelviewer/live/webthumbs/npc/${o.n % 256}/${+o.n}.webp" draggable="false" onerror="this.replaceWith(this.parentNode.title.slice(0, 5))"></button>`).join("")}${spells.map(x => `<button data-a="dicon" data-d="tool" data-n="${+x}" title="${esc(spellName(x))}">${spellImg(x)}</button>`).join("")}</div>` : ""}</div>` : ""}<div id="canvas" style="width:${w}px"><div class="pic" data-d="canvas" style="aspect-ratio:1000/${p.h}">${picture(b, s, edit)}</div></div></div>`;
+<span class="w dim small">Picture</span><button data-a="dbg">Background</button><button data-a="dmove" class="${dia.moveBg ? "on" : ""}">Move it</button>${spells.length + npcs.size ? `<span class="w dim small">${esc(b.name)}</span><div class="w sp">${[...npcs.values()].map(o => `<button data-a="dnpc" data-d="tool" data-n="${+o.n}" title="${esc(o.text)}"><img alt="" src="https://wow.zamimg.com/modelviewer/live/webthumbs/npc/${o.n % 256}/${+o.n}.webp" draggable="false" onerror="this.replaceWith(this.parentNode.title.slice(0, 5))"></button>`).join("")}${spells.map(x => `<button data-a="dicon" data-d="tool" data-n="${+x}" title="${esc(spellName(x))}">${spellImg(x)}</button>`).join("")}</div>` : ""}</div>` : ""}<div id="canvas" class="${edit ? "" : "look"}" style="width:${w}px${edit ? "" : `;aspect-ratio:1000/${p.h}`}"><div class="pic" data-d="canvas" style="aspect-ratio:1000/${p.h}">${picture(b, s, edit)}</div></div></div>`;
+  placeView();
   if (keep) $("#tools") && ($("#tools").scrollTop = keep);
   handles();
 }
@@ -1319,6 +1331,7 @@ document.addEventListener("pointerdown", e => {
   // Press and hold opens the menu on a touch screen.
   if (e.pointerType === "touch") { const x = e.clientX, y = e.clientY, t = setTimeout(() => { if (!menus.length && context(e)) dragged = true; }, 550), end = ev => { if (ev.type === "pointermove" && Math.hypot(ev.clientX - x, ev.clientY - y) < 8) return; clearTimeout(t); ["pointermove", "pointerup", "pointercancel"].forEach(n => removeEventListener(n, end)); if (ev.type !== "pointermove") setTimeout(() => { dragged = false; }); }; ["pointermove", "pointerup", "pointercancel"].forEach(n => addEventListener(n, end)); }
   if (e.target.closest(".menu,.veil")) return;
+  if (dia && !edit && e.target.closest("#canvas")) return panView(e);
   const rp = edit && e.target.closest(".rp[data-n]"); if (rp && tab === "boss") return dropName(e, rp.dataset.n);
   const el = e.target.closest("[data-d]"); if (!el || !el.dataset.d || !edit && !FREE[el.dataset.d]) { if (!edit && e.target.closest(".clip,.ruler")) DRAG.pan(e, $("#up .clip")); return; }
   if (el.dataset.d !== "chip" && el.dataset.d !== "tool" && el.dataset.d !== "box") e.preventDefault();
@@ -1326,7 +1339,7 @@ document.addEventListener("pointerdown", e => {
 });
 document.addEventListener("pointerover", e => { const el = e.target.closest?.(".ev"); if (dragged) return; if (!el || !T) return tip(); const r = el.getBoundingClientRect(); tip(T.acts[el.dataset.t].tip, r.left + 10, r.top); });
 document.addEventListener("wheel", e => {
-  if (!dia || !edit || !e.target.closest("#canvas")) return; e.preventDefault(); const up = e.deltaY < 0, f = up ? 1.1 : 1 / 1.1, c = $("#canvas"), k = 1000 / c.clientWidth;
+  if (!dia || !e.target.closest("#canvas")) return; e.preventDefault(); if (!edit) return zoomView(e); const up = e.deltaY < 0, f = up ? 1.1 : 1 / 1.1, c = $("#canvas"), k = 1000 / c.clientWidth;
   if (dia.moveBg) { const r = c.getBoundingClientRect(), x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k; return diaChange(p => { const o = p.z || 1, z = clamp(o * (up ? 1.15 : 1 / 1.15), .2, 12); p.bx = x - (x - (p.bx || 0)) * z / o; p.by = y - (y - (p.by || 0)) * z / o; p.z = z; }); }
   const el = e.target.closest("[data-o]"); if (!el) return; if (!isChosen(+el.dataset.o)) chooseMany([+el.dataset.o]);
   diaChange(p => { for (const i of chosen()) {
