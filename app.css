@@ -149,11 +149,11 @@ select{background:var(--btn);border:1px solid var(--edge);height:26px;padding:0 
 
 /* Menus, tooltips, dialogs */
 #layer{position:fixed;inset:0;z-index:50;pointer-events:none}#layer>*{pointer-events:auto}
-.menu{position:fixed;background:#0d0f15f7;border:1px solid #4a5063;padding:5px 0;min-width:150px;max-width:min(360px,94vw);max-height:min(500px,92dvh);overflow:auto;box-shadow:0 6px 24px #000b}
-.menu>div{padding:4px 22px 4px 24px;position:relative;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.menu>div:hover,.menu>div.open{background:#29578c}
-.menu .tt{color:var(--gold);cursor:default;padding-left:10px;background:none!important}.menu .sep{height:1px;padding:0;margin:4px 8px;background:#3a4050!important}
-.menu .sb::after{content:"›";position:absolute;right:9px}.menu .ck::before{content:"";position:absolute;left:8px;top:8px;width:9px;height:9px;border:1px solid #7c869c}.menu .ck.y::before{background:var(--gold)}
+.menu{position:fixed;background:#0d0f15f7;border:1px solid #4a5063;padding:6px;min-width:150px;max-width:min(360px,94vw);max-height:min(500px,92dvh);overflow:auto;box-shadow:0 6px 24px #000b}
+.menu>div{margin-bottom:3px;background:#262b3b;border:1px solid #383d4d;padding:3px 22px 3px 10px;position:relative;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.menu>div:last-child{margin-bottom:0}.menu>div:hover{background:#373c4b}.menu>div.open{background:#29578c}
+.menu .tt{color:var(--gold);cursor:default;padding-left:4px;background:none!important;border-color:transparent}.menu .sep{height:5px;padding:0;margin:0;border:0;background:none!important}
+.menu .sb::after{content:"›";position:absolute;right:9px}.menu .ck{padding-left:28px}.menu .ck::before{content:"";position:absolute;left:8px;top:8px;width:9px;height:9px;border:1px solid #7c869c}.menu .ck.y::before{background:var(--gold)}
 .menu .rd::before{border-radius:50%}.menu .red{color:#ff6060}
 #tip{position:fixed;background:#0b0d14f2;border:1px solid #5b6379;padding:6px 9px;max-width:300px;pointer-events:none!important;line-height:1.4}
 #tip div:first-child{color:var(--gold);font-size:14px}
