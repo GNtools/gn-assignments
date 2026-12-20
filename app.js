@@ -492,6 +492,7 @@ function newFromCast(b, a, mode, segment) {
 function rowMenu(b, s, l) {
   const tl = timeline(b), i = s.lines.indexOf(l), c = fn => change(fn, [b]);
   return [{ title: esc(s.title + (l.label ? ": " + l.label : "")) },
+    l.links && B1("Options", () => cooldownOptions(b, l, "", s)),
     SUB("Add player", () => assignSub(b, n => c(() => addName(s, l, n)), true)),
     B1(l.note ? "Change note" : "Add note", () => prompt1("Note for this row", l.note, v => c(() => { v ? l.note = v : delete l.note; }), "Shown under the names and in those players' jobs.")),
     SUB("Link to a spell", () => castSub(tl, (a, n) => c(() => toggleLink(l, a, n)), (a, n) => hasLink(l, a, n) >= 0)),
@@ -952,30 +953,38 @@ function spellWindow(name) {
 }
 const SOUNDS = "01,02,03,04,05,06,07,08,09,10,5seconds321,Adds,Beam,Blue,Bomb,Boss,Boss Buffed,Break,Charge,Clear,Collect,Debuff,Dispel,Done,DropPool,DropStar,East,Feather,Fire,Fixate,Frost,Fung,Gate,Go Light,Green,HealAbsorb,Hide,Interrupt,Large,Left,Light,Linked,Macro,MindControl,Moon,Move,Next,No Star,North,Obelisk,Orange,Orb,Pillar,Purple,Ranged,Red,Right,Root,Rune,RunOut,Safe,Shroom,Skull,Small,Soak,Solo,South,Spread,Stack,Suck,Targeted,Taunt,Void,West,Yellow".split(",");
 const TINTS = ["", "1 0.15 0.15 1", "0.15 1 0.15 1", "0.2 0.4 1 1", "1 1 0.2 1", "0 1 1 1", "0.65 0.15 1 1", "1 0.5 0 1", "1 0.4 0.7 1", "1 1 1 1", "0.7 0.4 0.15 1"];
-// Options of one cooldown. Nothing changes until Save.
-function cooldownOptions(b, e, name) {
-  const was = time(fight(timeline(b), e.ph, e.t).at), F = k => getField(e.x, k) || "", tts = F("TTS"), own = tts && tts !== "true" && tts !== "false", units = F("glowunit").split(/\s+/).filter(Boolean), lit = new Set(units.map(x => x.toLowerCase())), ros = sorted(b.roster);
+const reminderText = (s, l) => l.say || s.title + (l.label ? " " + l.label : "");
+// Options of one cooldown. Nothing changes until Save. With s: of a row of that box which is linked to casts, then e is the row and it counts for all its casts.
+function cooldownOptions(b, e, name, s) {
+  const was = s ? "" : time(fight(timeline(b), e.ph, e.t).at), linked = s ? s.lines.filter(l => l.links) : [], F = k => getField(e.x, k) || "", tts = F("TTS"), own = tts && tts !== "true" && tts !== "false", units = F("glowunit").split(/\s+/).filter(Boolean), lit = new Set(units.map(x => x.toLowerCase())), ros = sorted(b.roster);
   const strangers = units.filter(x => !ros.some(n => key(n) === x.toLowerCase()));
   const inp = (k, v, w) => `<input name="${k}" value="${esc(v ?? "")}" autocomplete="off" style="width:${w}">`, pickOne = (k, v, l) => l.map(([x, t]) => `<label class="pk"><input type="radio" name="${k}" value="${x}"${x === v ? " checked" : ""}><span>${t}</span></label>`).join("");
   const tick = (k, t, on, val = "on") => `<label class="pk"><input type="checkbox" name="${k}" value="${esc(val)}"${on ? " checked" : ""}><span>${t}</span></label>`;
-  const d = dialog(`<h2>${e.spell ? spellImg(e.spell, "ic") : ""} ${esc(e.text || spellName(e.spell) || "Reminder")}, ${cname(name)}</h2><p class="dim small" data-h>Empty means the usual: the spell's own name and cooldown, and each raider's own settings.</p><div class="op">
-<b>Cooldown</b><div><i>Fight time</i>${inp("at", was, "58px")}<i>Cooldown</i>${inp("cd", cdLen(e.spell, e) ? time(cdLen(e.spell, e)) : "", "58px")}<i>Lasts</i>${inp("len", e.len ? time(e.len) : "", "58px")}<i>Charges</i>${inp("ch", e.ch || 1, "40px")}</div>
-<b>Text</b><div>${inp("text", e.text, "min(230px,100%)")}<i>Show spell ID</i>${inp("sid", e.sid, "90px")}</div>
+  const d = dialog(`<h2>${s ? `${spellImg(e.links[0].spell, "ic")} ${esc(s.title + (e.label ? ": " + e.label : ""))}` : `${e.spell ? spellImg(e.spell, "ic") : ""} ${esc(e.text || spellName(e.spell) || "Reminder")}, ${cname(name)}`}</h2><p class="dim small" data-h>Empty means the usual: the spell's own ${s ? "icon" : "name and cooldown"}, and each raider's own settings.</p><div class="op">
+${s ? `<b>Casts</b><div class="lk">${e.links.map(k => esc(linkText(k, timeline(b)))).join("<br>")}</div>` : `<b>Cooldown</b><div><i>Fight time</i>${inp("at", was, "58px")}<i>Cooldown</i>${inp("cd", cdLen(e.spell, e) ? time(cdLen(e.spell, e)) : "", "58px")}<i>Lasts</i>${inp("len", e.len ? time(e.len) : "", "58px")}<i>Charges</i>${inp("ch", e.ch || 1, "40px")}</div>`}
+<b>Text</b><div>${inp("text", s ? reminderText(s, e) : e.text, "min(230px,100%)")}<i>Show spell ID</i>${inp("sid", e.sid, "90px")}</div>
 <b>Looks like</b><div>${pickOne("display", F("DisplayType"), [["", "Their setting"], ["Icon", "Icon"], ["Text", "Text"], ["Bar", "Bar"], ["Circle", "Circle"]])}</div>
 <b>Read out</b><div>${pickOne("tts", own ? "own" : tts, [["", "Their setting"], ["false", "No"], ["true", "The text"], ["own", "These words:"]])}${inp("say", own ? tts : "", "150px")}</div>
-<b>Timing</b><div><i>Shows for</i>${inp("dur", F("dur"), "44px")}<i>sec, read out</i>${inp("timer", F("TTSTimer"), "44px")}<i>sec before, count down from</i>${inp("count", F("countdown"), "44px")}</div>
+<b>Timing</b><div><i>Shows for</i>${inp("dur", s ? e.lead || 8 : F("dur"), "44px")}<i>sec, read out</i>${inp("timer", F("TTSTimer"), "44px")}<i>sec before, count down from</i>${inp("count", F("countdown"), "44px")}</div>
 <b>Color</b><div>${[...TINTS, ...(F("colors") && !TINTS.includes(F("colors")) ? [F("colors")] : [])].map(c => `<label class="tint"><input type="radio" name="color" value="${esc(c)}"${c === F("colors") ? " checked" : ""}><span style="background:${c ? `rgb(${c.split(/\s+/).slice(0, 3).map(v => Math.round((+v || 0) * 255)).join()})` : "#1a1a1f"}" title="${c ? "" : "No color"}">${c ? "" : "-"}</span></label>`).join("")}</div>
 <b>Sound</b><div>${inp("sound", F("sound"), "170px")}<button type="button" data-snd>Northern Sky sounds</button></div>
 <b>Glow on</b><div class="gw">${ros.map(n => tick("glow", cname(n), lit.has(key(n)), nm(n))).join("")}</div>
-<b>Your jobs</b><div>${tick("job", "Show in Your jobs", e.job)}${tick("allJobs", "Same for all of this player's")}</div>
-</div>${e.spell ? `<div>${tick("same", `Use all of this, except time and text, for every ${esc(spellName(e.spell))} of ${esc(nm(name))}`)}</div>` : ""}<div class="bt"><button class="go" style="margin-right:auto">Save</button><button type="button" data-x>Cancel</button></div>`, true);
+<b>Your jobs</b><div>${tick("job", "Show in Your jobs", e.job)}${s ? tick("remind", "Remind these players", !e.mute) : tick("allJobs", "Same for all of this player's")}</div>
+</div>${linked.length > 1 ? `<div>${tick("same", `Use all of this, except the text, for all ${linked.length} linked rows of ${esc(s.title)}`)}</div>` : e.spell ? `<div>${tick("same", `Use all of this, except time and text, for every ${esc(spellName(e.spell))} of ${esc(nm(name))}`)}</div>` : ""}<div class="bt"><button class="go" style="margin-right:auto">Save</button><button type="button" data-x>Cancel</button></div>`, true);
   d.$("[data-snd]").onclick = ev => menu(...under(ev.target), SOUNDS.map(x => B1(x, () => { d.f.elements.sound.value = x; })));
   d.f.onsubmit = ev => {
     ev.preventDefault(); const v = new FormData(d.f), T1 = k => (v.get(k) || "").replace(/[|;]/g, "").trim(), sec = k => { const t = parseTime(T1(k)); return t > 0 ? t : undefined; }, bad = t => { d.$("[data-h]").innerHTML = `<span style="color:#ff9040">${t}</span>`; };
-    if (B() !== b || !b.events.includes(e)) return bad("This cooldown changed in the meantime. Close this and open it again.");
-    const text = T1("text"); if (!text && !e.spell) return bad("A reminder without a spell needs a text.");
+    if (B() !== b || !(s ? b.sections.includes(s) && s.lines.includes(e) : b.events.includes(e))) return bad(`This ${s ? "row" : "cooldown"} changed in the meantime. Close this and open it again.`);
+    const text = T1("text"); if (!s && !text && !e.spell) return bad("A reminder without a spell needs a text.");
     const cd = sec("cd"), ch = clamp(Math.floor(+T1("ch") || 1), 1, 10), sid = Math.floor(+T1("sid")) || 0, glow = [...v.getAll("glow"), ...strangers], num = k => { const t = sec(k); return t ? String(+t.toFixed(2)) : ""; }, set = (o, k, x) => { if (x) o[k] = x; else delete o[k]; };
     const fields = { DisplayType: T1("display"), TTS: T1("tts") === "own" ? T1("say") || "true" : T1("tts"), countdown: sec("count") ? String(Math.max(1, Math.floor(sec("count")))) : "", dur: num("dur"), TTSTimer: num("timer"), colors: T1("color"), sound: T1("sound"), glowunit: glow.join(" ") };
+    if (s) {
+      const same = v.has("same"), dur = sec("dur"); d.close();
+      return change(() => {
+        delete e.say; if (text && text !== reminderText(s, e)) e.say = text;
+        for (const l of same ? linked : [e]) { let x = l.x; for (const k in fields) if (k !== "dur") x = setField(x, k, fields[k]); set(l, "x", x); set(l, "sid", sid > 0 && sid); set(l, "lead", dur && clamp(Math.floor(dur), 1, 60)); set(l, "mute", !v.has("remind")); set(l, "job", v.has("job")); }
+      });
+    }
     const apply = x => { set(x, "cd", cd !== cdOf[x.spell] && cd); set(x, "len", sec("len")); set(x, "ch", ch > 1 && ch); set(x, "sid", sid > 0 && sid !== x.spell && sid); let f = x.x; for (const k in fields) f = setField(f, k, fields[k]); set(x, "x", f); };
     const tl = timeline(b), at = parseTime(T1("at")), job = v.has("job"), allJobs = v.has("allJobs"), same1 = v.has("same") && e.spell; d.close();
     change(() => {
@@ -1154,11 +1163,11 @@ function buildNote(b, g = G()) {
   }
   const by = new Map();
   for (const s of b.sections) for (const l of s.lines || []) if (l.links && !l.mute && l.names.length) for (const k of l.links) for (const t of linkTimes(k, tl)) {
-    const text = l.say || s.title + (l.label ? " " + l.label : ""), lead = l.lead || 8, id = [k.ph, t, text, k.spell, lead].join("^");
-    if (!by.has(id)) by.set(id, { t, ph: k.ph, text, spell: k.spell, lead, names: new Set() }); for (const n of l.names) by.get(id).names.add(nm(n));
+    const text = l.say || s.title + (l.label ? " " + l.label : ""), lead = l.lead || 8, spell = l.sid || k.spell, id = [k.ph, t, text, spell, lead, l.x || ""].join("^");
+    if (!by.has(id)) by.set(id, { t, ph: k.ph, text, spell, lead, x: l.x, names: new Set() }); for (const n of l.names) by.get(id).names.add(nm(n));
   }
   for (const r of [...by.values()].sort((x, y) => x.ph - y.ph || x.t - y.t || (x.text < y.text ? -1 : x.text > y.text ? 1 : 0)))
-    out.push(`time:${num2(Math.max(1, r.t))};ph:${num2(r.ph)};tag:${[...r.names].join(" ")};text:${plain(r.text)};${r.spell > 0 ? `spellid:${r.spell};` : ""}dur:${Math.floor(r.lead)};`);
+    out.push(`time:${num2(Math.max(1, r.t))};ph:${num2(r.ph)};tag:${[...r.names].join(" ")};text:${plain(r.text)};${r.spell > 0 ? `spellid:${r.spell};` : ""}dur:${Math.floor(r.lead)};${r.x ? r.x + ";" : ""}`);
   for (const e of [...b.events].sort((x, y) => x.ph - y.ph || x.t - y.t)) if (!e.off && e.names.length && (e.spell || e.text))
     out.push(`time:${num2(e.t)};ph:${num2(e.ph)};tag:${bare(e)};${e.text ? `text:${plain(e.text)};` : ""}${e.spell ? `spellid:${e.sid || e.spell};` : ""}${e.x ? e.x + ";" : ""}`);
   if (b.extra) out.push(b.extra);
