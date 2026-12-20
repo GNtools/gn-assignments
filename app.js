@@ -657,8 +657,10 @@ function boxHtml(b, s, tl) {
   else body = s.lines.map(l => {
     const f = selRow(b), ex = [];
     if (l.note) ex.push(`<span class="note">${esc(l.note)}</span>`);
-    for (const k of l.links || []) ex.push(`${spellImg(k.spell, "ic")} <span class="lk">${esc(linkText(k, tl))}</span>${l.mute ? ` <span class="dim">(no reminder)</span>` : ""}`);
-    return `<div class="row${l.job ? " job" : ""}${edit && f.l === l ? " sel" : ""}" data-a="row" data-m="row" data-l="${+l.id}"><div class="nm">${l.label ? `<span class="lb">${esc(l.label)}</span>` : ""}<span class="chips">${l.names.map((n, i) => `<span class="chip" data-a="row" data-m="chip" data-d="chip" data-i="${i}">${edit && followOf(l, i) ? `<span class="fw">&raquo;</span>` : ""}${nameText(n)}</span>`).join("") || `<span class="none1">${edit ? "Nobody yet" : ""}</span>`}</span></div>${ex.length ? `<div class="ex">${ex.join("<br>")}</div>` : ""}</div>`;
+    // One icon per spell, however many of its casts are linked. Hover it for the casts.
+    const by = new Map(); for (const k of l.links || []) by.set(k.spell, [...by.get(k.spell) || [], linkText(k, tl)]);
+    const icons = [...by].map(([sp, t]) => `<span class="sp${l.mute ? " off" : ""}" title="${esc(t.join("\n") + (l.mute ? "\nNo reminder" : ""))}">${spellImg(sp, "ic")}</span>`).join("");
+    return `<div class="row${l.job ? " job" : ""}${edit && f.l === l ? " sel" : ""}" data-a="row" data-m="row" data-l="${+l.id}"><div class="nm">${l.label ? `<span class="lb">${esc(l.label)}</span>` : ""}<span class="chips">${l.names.map((n, i) => `<span class="chip" data-a="row" data-m="chip" data-d="chip" data-i="${i}">${edit && followOf(l, i) ? `<span class="fw">&raquo;</span>` : ""}${nameText(n)}</span>`).join("") || `<span class="none1">${edit ? "Nobody yet" : ""}</span>`}${icons}</span></div>${ex.length ? `<div class="ex">${ex.join("<br>")}</div>` : ""}</div>`;
   }).join("");
   return `<div class="card" data-s="${+s.id}">${head}${body}${edit ? `<div class="grip" data-d="size"></div>` : ""}</div>`;
 }

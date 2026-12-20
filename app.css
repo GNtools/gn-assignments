@@ -59,6 +59,7 @@ select{background:var(--btn);border:1px solid var(--edge);height:26px;padding:0 
 .ed .chip:hover{background:#ffffff1f}
 .arr .chip,.arr .rp{touch-action:none}
 .row .ex{font-size:.87em;line-height:1.35;padding-left:.2em}
+.sp{margin-left:.25em;line-height:1.4}.sp.off{opacity:.45}
 .none1{color:#6f7a8e;font-size:.87em}
 .note{color:#d8c890}.lk{color:var(--link)}
 
