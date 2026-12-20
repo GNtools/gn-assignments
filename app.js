@@ -76,7 +76,8 @@ const B = (id = enc, g = G()) => g && g.bosses.find(b => b.enc === id && !b.gone
 const seasonOf = b => { const i = SEASONS.findIndex(s => s[1].some(x => x[1] === b.enc)); return i >= 0 ? i + 1 : SEASONS[(b.season || 1) - 1] ? b.season || 1 : 1; };
 const season = () => B() ? seasonOf(B()) : 1;
 // In the order the planner gave them (data.order, the same for every group). Others come after, as they are in the plan.
-const seasonBosses = (n = season(), g = G()) => { const o = plan.data.order || [], at = b => { const i = o.indexOf(b.enc); return i < 0 ? o.length + g.bosses.indexOf(b) : i; }; return g.bosses.filter(b => !b.gone && seasonOf(b) === n).sort((a, b) => at(a) - at(b)); };
+// normal: the raid's own order, for the list on the left.
+const seasonBosses = (n = season(), g = G(), normal) => { const o = !normal && plan.data.order || [], at = b => { const i = o.indexOf(b.enc); return i < 0 ? o.length + g.bosses.indexOf(b) : i; }; return g.bosses.filter(b => !b.gone && seasonOf(b) === n).sort((a, b) => at(a) - at(b)); };
 function moveBoss(id, to) {
   const bs = seasonBosses(), from = bs.findIndex(b => b.enc === id), over = bs.findIndex(b => b.enc === to); if (from < 0 || over < 0 || from === over) return;
   change(() => {
@@ -502,7 +503,7 @@ function render() {
   index();
   if (!B()) { const bs = seasonBosses(1); enc = (bs.find(b => b.sections.length) || bs[0] || G().bosses.find(b => !b.gone))?.enc; }
   const b = B(), s = season(), keep = document.querySelector("#bosses")?.scrollLeft;
-  $("#side").innerHTML = `<button data-a="group">${esc(G().name)} &#9662;</button><div id="bosses">${seasonBosses(s).map(x => `<button data-a="boss" data-m="boss" data-enc="${+x.enc}" class="${x.enc === enc ? "on" : ""}${x.sections.length ? "" : " none"}">${esc(x.name)}</button>`).join("")}</div>
+  $("#side").innerHTML = `<button data-a="group">${esc(G().name)} &#9662;</button><div id="bosses">${seasonBosses(s, G(), true).map(x => `<button data-a="boss" data-m="boss" data-enc="${+x.enc}" class="${x.enc === enc ? "on" : ""}${x.sections.length ? "" : " none"}">${esc(x.name)}</button>`).join("")}</div>
 <div class="season"><button data-a="season" data-by="-1" class="${SEASONS[s - 2] ? "" : "off"}" aria-label="Season before">&lt;</button><button class="name" data-m="season" data-a="none">${SEASONS[s - 1][0]}</button><button data-a="season" data-by="1" class="${SEASONS[s] ? "" : "off"}" aria-label="Next season">&gt;</button></div>`;
   if (keep) $("#bosses").scrollLeft = keep;
   $("#head").innerHTML = `<h1>${b ? esc(b.name) : "No bosses"} <span class="dim">${esc(G().name)}</span></h1><div class="tabs">${[["boss", "Assignments"], ["timeline", "Timeline"], ["roster", "Roster"], ["players", "Players"]].map(([k, n]) => `<button data-a="tab" data-tab="${k}" class="${tab === k ? "on" : ""}">${n}</button>`).join("")}</div>
@@ -1105,7 +1106,7 @@ const under = el => { const r = el.getBoundingClientRect(); return [r.left, r.bo
 const ACT = {
   none() {}, tab(d) { tab = d.tab; render(); }, edit() { edit = !edit; render(); }, undo: takeBack, save: () => save(), zoom: d => zoom(+d.by),
   boss(d) { enc = +d.enc; render(); }, fold(d) { folded[d.k] ? delete folded[d.k] : folded[d.k] = 1; mem.set("folded", folded); render(); },
-  season(d) { const to = season() + +d.by; if (!SEASONS[to - 1]) return; const bs = seasonBosses(to); if (!bs.length) return; ACT.last = { ...ACT.last, [season()]: enc }; enc = (B(ACT.last[to] || 0) || bs[0]).enc; render(); },
+  season(d) { const to = season() + +d.by; if (!SEASONS[to - 1]) return; const bs = seasonBosses(to, G(), true); if (!bs.length) return; ACT.last = { ...ACT.last, [season()]: enc }; enc = (B(ACT.last[to] || 0) || bs[0]).enc; render(); },
   group(d, el) {
     const gs = plan.data.groups, can = edit || canSave();
     menu(...under(el), [...gs.map((g, i) => RAD(esc(g.name), () => group === i + 1, () => { group = i + 1; render(); })), ...(can ? ["-", gs.length < 8 && SUB("Add G" + (gs.length + 1), () => [["Empty"], ...gs.map(g => ["Copy of " + esc(g.name), g])].map(([t, g]) => B1(t, () => { change(() => { const n = { name: "G" + (gs.length + 1), bosses: (g || gs[0]).bosses.map(b => ({ ...(g ? copy(b) : newBoss(b.name, b.enc)), rev: now(), ...(b.gone ? { gone: true } : {}) })) }; group = plan.data.groups.push(n); }, [], true); }))),
