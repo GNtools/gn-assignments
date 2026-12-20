@@ -45,7 +45,7 @@ function tidy(p) {
   if (!p || !p.data || p.data.v !== 2 || !list(p.data.groups).length) return null;
   const d = p.data;
   d.players = list(d.players); d.groups = list(d.groups);
-  for (const x of d.players) { x.chars = list(x.chars).map(String); delete x.rows; x.sub = Math.floor(+x.sub); if (!(x.sub >= 1 && x.sub <= 8)) delete x.sub; }
+  for (const x of d.players) { x.chars = list(x.chars).map(String); delete x.rows; x.sub = Math.floor(+x.sub); if (!(x.sub >= 1 && x.sub <= 8)) delete x.sub; x.at = Math.floor(+x.at); if (!(x.at >= 1 && x.at <= 5)) delete x.at; }
   for (const g of d.groups) {
     g.bosses = list(g.bosses);
     for (const b of g.bosses) {
@@ -515,22 +515,30 @@ function raidGroups(names) {
   const max = maxGroups(), groups = Array.from({ length: max + 1 }, () => []), rest = [], where = new Map();
   for (const n of sorted(names)) { const g = person(n)?.sub; g && g <= max && groups[g - 1].length < 5 ? groups[g - 1].push(n) : rest.push(n); }
   let i = 0; for (const n of rest) { while (i < max && groups[i].length >= 5) i++; groups[i].push(n); }
-  groups.forEach((l, i) => { groups[i] = sorted(l); l.forEach(n => where.set(key(n), i + 1)); });
+  groups.forEach((l, i) => {
+    l.forEach(n => where.set(key(n), i + 1)); l = groups[i] = sorted(l); if (i === max) return;
+    // Places in a group work the same way: the ones given, then role order.
+    const place = [], free = []; for (const n of l) { const at = person(n)?.at; at && !place[at - 1] ? place[at - 1] = n : free.push(n); }
+    groups[i] = [0, 1, 2, 3, 4].map(k => place[k] || free.shift()).filter(Boolean);
+  });
   return { groups, where };
 }
 function moveToGroup(b, n, g, other) {
   const max = maxGroups(), { groups, where } = raidGroups(b.roster), from = where.get(key(n));
-  if (!from || from === g || !other && (g > max || groups[g - 1].length >= 5)) return;
+  if (!from || other === n || from === g && (!other || g > max) || !other && (g > max || groups[g - 1].length >= 5)) return;
+  const place = new Map(groups.flatMap(l => l.map((who, i) => [who, i + 1])));
   pchange(() => {
-    const set = (who, sub) => { let p = person(who); if (!p) { plan.data.players.push(p = { role: "range", chars: [who] }); } if (sub <= max) p.sub = sub; else delete p.sub; };
+    const set = (who, sub, at) => { let p = person(who); if (!p) { plan.data.players.push(p = { role: "range", chars: [who] }); } if (sub <= max) p.sub = sub; else delete p.sub; at = sub <= max && (at || p.at && place.get(who)); if (at) p.at = at; else delete p.at; };
+    // Places given earlier, maybe for another roster, become the ones on screen.
+    for (const i of new Set([from, g])) if (i <= max) for (const who of groups[i - 1]) { const p = person(who); if (p?.at) p.at = place.get(who); }
     // A trade leaves the others where they are by itself. Anything else would let them move up.
     if (!other || from > max || g > max) groups.slice(0, max).forEach((l, i) => l.forEach(who => set(who, i + 1)));
-    set(n, g); if (other) set(other, from);
+    const to = other ? place.get(other) : groups[g - 1].length + 1; set(n, g, to); if (other) set(other, from, place.get(n));
   });
 }
 function raidGroupSub(b, p) {
   const max = maxGroups(), { groups, where } = raidGroups(b?.roster || []), now = p.chars.map(c => where.get(key(c))).find(Boolean);
-  return SUB("Raid group" + (now && now <= max ? ` <span class="dim">${now}</span>` : ""), () => [...groups.slice(0, max).map((l, i) => RAD(`Group ${i + 1}${l.length ? ` <span class="dim">${l.length} of 5 on this boss</span>` : ""}`, () => p.sub === i + 1, () => pchange(() => { p.sub = i + 1; }))), RAD("Automatic", () => !p.sub || p.sub > max, () => pchange(() => { delete p.sub; }))]);
+  return SUB("Raid group" + (now && now <= max ? ` <span class="dim">${now}</span>` : ""), () => [...groups.slice(0, max).map((l, i) => RAD(`Group ${i + 1}${l.length ? ` <span class="dim">${l.length} of 5 on this boss</span>` : ""}`, () => p.sub === i + 1, () => pchange(() => { p.sub = i + 1; delete p.at; }))), RAD("Automatic", () => !p.sub || p.sub > max, () => pchange(() => { delete p.sub; delete p.at; }))]);
 }
 function rosterPanel(b, tokens) {
   const jobs = new Map(); for (const s of b.sections) for (const l of s.lines || []) for (const k of new Set(l.names.map(key))) jobs.set(k, (jobs.get(k) || 0) + 1);
