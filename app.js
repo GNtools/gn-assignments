@@ -538,13 +538,35 @@ function newBoxMenu(b, phase) {
       edit = true; openDiagram(add("diagram", v, s => { if (room) { s.pic.bg = room; s.pic.h = Math.round(1000 * ART[room].h / ART[room].w); } }).id);
     })), B1("Web link", () => prompt1("Web link", "https://", v => v && add("link", "Link", s => { s.value = v; })))];
 }
-function swapOnBoss(b, out, inn) {
+// Everybody with a place in a box or a diagram on this boss. Places that follow another one aren't counted, they come along.
+function jobHolders(b) {
+  const by = new Map(), add = t => {
+    if (isToken(t)) return; const p = person(t), n = p && !chars.has(key(t)) ? p.chars.find(c => onRoster(b, c) >= 0) || p.chars[0] || t : t, k = key(n);
+    if (!by.has(k)) by.set(k, { name: n, n: 0, on: onRoster(b, n) >= 0 }); by.get(k).n++;
+  };
+  for (const s of b.sections) { for (const l of s.lines || []) l.names.forEach((n, i) => { if (!followOf(l, i)) add(n); }); for (const o of s.pic?.objs || []) if (o.k === "player" && o.text && !o.fol) add(o.text); }
+  return by;
+}
+// "Take over from" and "Trade assignments with": only the jobs move, the roster stays as it is.
+function jobsSub(b, name) {
+  const by = jobHolders(b), me1 = by.get(key(name)), all = sorted([...by.values()].map(h => h.name)).map(n => by.get(key(n))).filter(h => h !== me1), label = (n, c) => `${cname(n)} <span class="dim">${c} ${c === 1 ? "place" : "places"}</span>`;
+  const take = (from, bs) => { change(() => bs.forEach(x => swapOnBoss(x, from, name, "take")), bs); say(`${nm(name)} took over ${nm(from)}'s assignments on ${bs.length === 1 ? bs[0].name : bs.length + " bosses"}.`); };
+  const part = (t, l) => l.length ? [{ title: t }, ...l.map(h => {
+    const bs = G().bosses.filter(x => !x.gone && onRoster(x, name) >= 0 && (h.on || onRoster(x, h.name) < 0) && jobHolders(x).has(key(h.name)));
+    return bs.length > 1 ? SUB(label(h.name, h.n), () => [B1("On " + esc(b.name), () => take(h.name, [b])), B1(`On all ${bs.length} bosses with both`, () => take(h.name, bs))]) : B1(label(h.name, h.n), () => take(h.name, [b]));
+  })] : [];
+  const others = sorted(b.roster).filter(o => key(o) !== key(name) && (me1 || by.has(key(o))));
+  return [all.length > 0 && SUB("Take over from", () => [...part("No longer on this boss", all.filter(h => !h.on)), ...part("On this boss", all.filter(h => h.on))]),
+    others.length > 0 && SUB("Trade assignments with", () => others.map(o => B1(label(o, by.get(key(o))?.n || 0), () => { change(() => swapOnBoss(b, o, name, "trade")); say(`${nm(name)} and ${nm(o)} traded assignments on ${b.name}.`); })))];
+}
+// how: "take" (inn gets out's jobs on top of their own) or "trade" (both ways) leave the roster as it is.
+function swapOnBoss(b, out, inn, how) {
   const ok = key(out), ik = key(inn); if (ok === ik) return 0;
-  const trade = onRoster(b, out) >= 0 && onRoster(b, inn) >= 0, op = person(out), ip = person(inn); let n = 0;
+  const trade = how === "trade" || !how && onRoster(b, out) >= 0 && onRoster(b, inn) >= 0, op = person(out), ip = person(inn); let n = 0;
   const is = (t, k, p) => key(t) === k || p?.nick && key(t) === p.nick.toLowerCase() && !chars.has(key(t));
   const conv = t => { const to = is(t, ok, op) ? inn : trade && is(t, ik, ip) ? out : null; if (!to) return t; n++; return base(t)[1] ? to : nm(to); };
   for (const s of b.sections) { for (const l of s.lines || []) { l.names = l.names.map(conv); const k = n; for (const f of l.fol || []) if (f.name) f.name = conv(f.name); n = k; } for (const o of s.pic?.objs || []) if (o.k === "player" && o.text) o.text = conv(o.text); }
-  if (!trade) b.roster = b.roster.map(x => key(x) === ok ? (n++, inn) : x);
+  if (!trade && !how) b.roster = b.roster.map(x => key(x) === ok ? (n++, inn) : x);
   return n;
 }
 function swapDialog(out) {
@@ -1275,7 +1297,7 @@ const MENU = {
   season: () => { const gone = G().bosses.filter(b => b.gone), n = season(); return [{ title: "Add a boss" }, ...gone.map(b => B1(esc(b.name), () => { enc = b.enc; change(() => { delete b.gone; }, [b]); })), B1("By encounter ID", () => prompt1("Encounter ID", "", v => +v && prompt1("Boss name", "", name => { if (!name) return; let b = G().bosses.find(x => x.enc === +v); change(() => { if (!b) G().bosses.push(b = { ...newBoss(name, +v), season: n }); delete b.gone; }, []); b.rev = now(); enc = +v; render(); })))]; },
   page: (d, el, e) => { let ph; for (const s of document.querySelectorAll(".stage")) if (e.clientY >= s.getBoundingClientRect().top - 28) ph = s.dataset.ph; return [{ title: "New box" + (ph ? " in " + esc(ph) : "") }, ...newBoxMenu(B(), ph), "-", B1("New segment", () => newSegment(B(), ph))]; }, seg: d => segmentMenu(B(), d.ph),
   row: (d, el) => { const { s, l } = secOf(el); return rowMenu(B(), s, l); }, chip: (d, el) => { const { s, l } = secOf(el); return chipMenu(B(), s, l, +d.i); }, box: (d, el) => boxMenu(B(), secOf(el).s),
-  rp: d => { const b = B(), p = person(d.n), off = all => change(() => { b.roster.splice(onRoster(b, d.n), 1); if (all) b.sections.forEach(s => (s.lines || []).forEach(l => { l.names = l.names.filter(n => key(n) !== key(d.n)); })); }); return isToken(d.n) ? null : [{ title: cname(d.n) }, p && raidGroupSub(b, p), B1("Swap this player out", () => swapDialog(d.n)), p?.chars.length > 1 && SUB("Play another character here", () => p.chars.filter(c => key(c) !== key(d.n)).map(c => B1(cname(c), () => change(() => swapOnBoss(b, d.n, c))))), B1("Take off this boss", () => off()), B1("Take off this boss and out of every row", () => off(true))]; },
+  rp: d => { const b = B(), p = person(d.n), off = all => change(() => { b.roster.splice(onRoster(b, d.n), 1); if (all) b.sections.forEach(s => (s.lines || []).forEach(l => { l.names = l.names.filter(n => key(n) !== key(d.n)); })); }); return isToken(d.n) ? null : [{ title: cname(d.n) }, p && raidGroupSub(b, p), ...jobsSub(b, d.n), B1("Swap this player out", () => swapDialog(d.n)), p?.chars.length > 1 && SUB("Play another character here", () => p.chars.filter(c => key(c) !== key(d.n)).map(c => B1(cname(c), () => change(() => swapOnBoss(b, d.n, c))))), B1("Take off this boss", () => off()), B1("Take off this boss and out of every row", () => off(true))]; },
   lane: (d, el, e) => { const b = B(), t = Math.max(0, Math.round(laneTime(e))), tl = timeline(b); return [{ title: `${time(t)}, ${phName(phaseAt(tl, t)[0])}` }, ...cooldownSub(b, (n, sp, tx) => addEvent(b, t, n, sp, tx))]; },
   player: d => playerMenu(B(), d.n), ev: d => T.acts[d.t].menu(), ph: d => phaseMenu(B(), +d.i), cell: d => cellMenu(B(+d.enc), plan.data.players[d.p]), pp: (d, el, e) => personMenu(plan.data.players[d.p], e), char: d => charMenu(plan.data.players[d.p], +d.c),
 };
