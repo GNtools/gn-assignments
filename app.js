@@ -65,7 +65,8 @@ function tidy(p) {
   }
   fillBosses(d);
   const casts = {}; for (const [k, v] of Object.entries(p.casts || {})) casts[k] = list(v).map(c => ({ ...c, at: list(c.at), color: list(c.color) }));
-  return { data: d, spells: { ...p.spells }, times: { ...p.times }, casts };
+  const art = {}; for (const [k, v] of Object.entries(p.art || {})) art[k] = { npcs: list(v?.npcs), spells: list(v?.spells) };
+  return { data: d, made: +p.made || 0, spells: { ...p.spells }, times: { ...p.times }, casts, art };
 }
 const G = () => plan.data.groups[group - 1];
 const B = (id = enc, g = G()) => g && g.bosses.find(b => b.enc === id && !b.gone);
@@ -89,8 +90,10 @@ function merge(into, from) {
 }
 function mergePlan(into, from) {
   const n = merge(into.data, from.data);
-  into.spells = { ...into.spells, ...from.spells }; into.times = { ...into.times, ...from.times }; into.casts = { ...into.casts, ...from.casts };
-  return n;
+  const newer = from.made > into.made, [a, z] = newer ? [into, from] : [from, into];
+  for (const k of ["spells", "times", "casts", "art"]) into[k] = { ...a[k], ...z[k] };
+  if (newer) into.made = from.made;
+  return n || +newer;
 }
 // Every edit goes through here. bosses: what changed; players: the player list did too.
 function change(fn, bosses = [B()], players = false) {
@@ -165,7 +168,7 @@ const parseTime = s => { const m = /^\s*(\d+):(\d+(?:\.\d+)?)\s*$/.exec(s); retu
 const parseTimes = s => s.split(/[\s,]+/).map(parseTime).filter(t => t != null && t >= 0).sort((a, b) => a - b);
 const phName = p => "P" + p;
 
-// Boss casts here are the ones the plan uses, sent along by the addon, and the ones added by hand.
+// Boss casts come along with the game's export. The ones added by hand are in the plan.
 function timeline(b) {
   const by = new Map(), tl = { abilities: [] };
   const add = ph => by.get(ph) || by.set(ph, { ph, len: 50 }).get(ph);
@@ -177,7 +180,7 @@ function timeline(b) {
     return a;
   };
   const cast = (a, n, t) => { if (!a.casts.some(c => c.n === n)) a.casts.push({ n, t }); };
-  for (const c of plan.casts[b.enc] || []) { const a = ability(c.spell, c.name, c.ph, c.color); a.of = c.of; for (const x of c.at) cast(a, x.n, x.t); }
+  for (const c of plan.casts[b.enc] || []) { const a = ability(c.spell, c.name, c.ph, c.color); a.of = c.of; a.less = c.less; a.dur = c.dur; a.cast = c.cast; for (const x of c.at) cast(a, x.n, x.t); }
   for (const s of b.sections) for (const l of s.lines || []) for (const k of l.links || []) {
     const a = ability(k.spell, k.name, k.ph); if (a.casts.length && k.n === 0) continue;
     k.at.forEach((t, i) => cast(a, k.n || i + 1, t));
@@ -208,7 +211,7 @@ function castOf(e, tl) {
   if (e.on === false) return null;
   if (e.on) { const a = tl.abilities.find(x => same(e.on, x)), c = a?.casts.find(x => x.n === e.on.n); return c ? { a, c, picked: true } : null; }
   let best = null, gap = 1.001;
-  for (const a of tl.abilities) if (a.ph === e.ph) for (const c of a.casts) { const g = Math.abs(c.t - e.t); if (g < gap) { best = { a, c }; gap = g; } }
+  for (const a of tl.abilities) if (a.ph === e.ph) for (const c of a.casts) { const g = Math.abs(c.t - e.t) + (a.less ? .5 : 0); if (g < gap) { best = { a, c }; gap = g; } }
   return best;
 }
 // The same rules as in the addon: whole seconds, and a change in one player's row is only for that player.
@@ -443,12 +446,11 @@ function swapOnBoss(b, out, inn) {
   const conv = t => { const to = is(t, ok, op) ? inn : trade && is(t, ik, ip) ? out : null; if (!to) return t; n++; return base(t)[1] ? to : nm(to); };
   for (const s of b.sections) { for (const l of s.lines || []) l.names = l.names.map(conv); for (const o of s.pic?.objs || []) if (o.k === "player" && o.text) o.text = conv(o.text); }
   if (!trade) b.roster = b.roster.map(x => key(x) === ok ? (n++, inn) : x);
-  for (const e of b.events) e.names = e.names.map(conv);
   return n;
 }
 function swapDialog(out) {
   let inn = null; const b = B();
-  const d = dialog(`<h2>Swap a player</h2><p>The new player takes every job, the roster spot, cooldowns and diagram spots. If both are already on the boss, they trade.</p><div class="two"><div>Out<br><button type="button" data-o style="width:100%">${cname(out)}</button></div><div>In<br><button type="button" data-i style="width:100%">Choose</button></div></div><div class="bt"><button class="go" type="button" data-1>On ${esc(b.name)}</button><button type="button" data-2>On every boss</button><button type="button" data-x>Cancel</button></div>`);
+  const d = dialog(`<h2>Swap a player</h2><p>The new player takes every job, the roster spot and diagram spots. If both are already on the boss, they trade. Timeline cooldowns stay with the character they were made for.</p><div class="two"><div>Out<br><button type="button" data-o style="width:100%">${cname(out)}</button></div><div>In<br><button type="button" data-i style="width:100%">Choose</button></div></div><div class="bt"><button class="go" type="button" data-1>On ${esc(b.name)}</button><button type="button" data-2>On every boss</button><button type="button" data-x>Cancel</button></div>`);
   const at = (el, pick) => e => { const r = el.getBoundingClientRect(); menu(r.left, r.bottom, pick); };
   d.$("[data-o]").onclick = e => at(e.target.closest("button"), assignSub(b, n => { out = n; d.$("[data-o]").innerHTML = cname(n); }))();
   d.$("[data-i]").onclick = e => at(e.target.closest("button"), assignSub(b, n => { inn = n; d.$("[data-i]").innerHTML = cname(n); }))();
@@ -462,7 +464,7 @@ function render() {
   document.body.classList.toggle("arr", edit); document.body.classList.toggle("ed", edit || canSave());
   if (!plan) {
     $("#side").innerHTML = $("#head").innerHTML = ""; $("#foot").innerHTML = `<span id="status"></span>`;
-    $("#main").innerHTML = `<div class="start"><h1>No plan here yet</h1><span>In WoW type /gna, choose More, then Copy for the browser and press Ctrl+C.</span><div><button class="go" data-a="paste">Paste from the game</button></div></div>`; return;
+    $("#main").innerHTML = `<div class="start"><h1>No plan here yet</h1><span>In WoW type /gna, choose More, then Export and press Ctrl+C.</span><div><button class="go" data-a="paste">Import</button></div></div>`; return;
   }
   if (!G()) group = 1;
   index();
@@ -473,7 +475,7 @@ function render() {
   if (keep) $("#bosses").scrollLeft = keep;
   $("#head").innerHTML = `<h1>${b ? esc(b.name) : "No bosses"} <span class="dim">${esc(G().name)}</span></h1><div class="tabs">${[["boss", "Assignments"], ["timeline", "Timeline"], ["roster", "Roster"], ["players", "Players"]].map(([k, n]) => `<button data-a="tab" data-tab="${k}" class="${tab === k ? "on" : ""}">${n}</button>`).join("")}</div>
 <label>I am <select id="me" aria-label="I am"><option value="">nobody</option>${plan.data.players.map(personName).sort((x, y) => x.localeCompare(y)).map(n => `<option${n === me ? " selected" : ""}>${esc(n)}</option>`).join("")}</select></label>${undo.length ? `<button data-a="undo">Undo</button>` : ""}<button data-a="edit" class="${edit ? "on" : ""}">${edit ? "Editing" : "Edit"}</button>`;
-  $("#foot").innerHTML = `${dirty ? `<button class="go" data-a="save">Save for everyone</button><button data-a="discard">Discard</button>` : ""}<button data-a="paste">Paste from the game</button><button data-a="copy">Copy for the game</button><span id="status"></span>`;
+  $("#foot").innerHTML = `${dirty ? `<button class="go" data-a="save">Save for everyone</button><button data-a="discard">Discard</button>` : ""}<button data-a="paste">Import</button><button data-a="copy">Export</button>${B() ? `<button data-a="note">Export note</button>` : ""}<span id="status"></span>`;
   say("");
   const scroll = $(".page")?.scrollTop, side = $(".rost .l")?.scrollTop, where = enc + tab + group;
   if (!b) $("#main").innerHTML = ""; else ({ boss: bossPage, timeline: timePage, roster: rosterPage, players: playersPage })[tab](b);
@@ -653,11 +655,12 @@ function drawDiagram() {
   if (d.o === undefined) dia.sel = null;
   const keep = $("#tools")?.scrollTop, { b, s, p } = d, narrow = innerWidth <= 820;
   const w = Math.min(narrow ? innerWidth - 42 : innerWidth - (edit ? 250 : 50), (innerHeight - 90) * 1000 / p.h, 1500);
-  const spells = [...new Set([...timeline(b).abilities.map(a => a.spell), ...b.sections.flatMap(x => (x.pic?.objs || []).filter(o => o.k === "icon").map(o => o.n))])].filter(x => x > 0), npcs = new Map(G().bosses.filter(x => x.enc === b.enc).flatMap(x => x.sections).flatMap(x => (x.pic?.objs || []).filter(o => o.k === "npc").map(o => [o.n, o])));
+  const art = plan.art[b.enc] || { npcs: [], spells: [] };
+  const spells = [...new Set([...(art.spells.length ? [...art.spells, ...b.custom.map(c => c.spell)] : timeline(b).abilities.map(a => a.spell)), ...b.sections.flatMap(x => (x.pic?.objs || []).filter(o => o.k === "icon").map(o => o.n))])].filter(x => x > 0), npcs = new Map([...art.npcs.map(o => [o.n, o]), ...G().bosses.filter(x => x.enc === b.enc).flatMap(x => x.sections).flatMap(x => (x.pic?.objs || []).filter(o => o.k === "npc").map(o => [o.n, o]))]);
   box.hidden = false;
   box.innerHTML = `<div id="win"><header><b>${esc(b.name)}: ${esc(s.title)}</b>${edit ? `<span class="dim small">Drag to move. Square corner: size. Round point: turn. Right-click: more. Wheel: size, Shift: turn, Ctrl: name size.</span>` : ""}${undo.length && edit ? `<button data-a="undo">Undo</button>` : ""}<button data-a="edit" class="${edit ? "on" : ""}">${edit ? "Editing" : "Edit"}</button><button data-a="dclose">Close</button></header>${edit ? `<div id="tools"><span class="w dim small">Click to add, or drag onto the picture</span><div class="w mk">${MARK.map((_, i) => `<button data-a="dmark" data-d="tool" data-n="${i + 1}" aria-label="Raid icon ${i + 1}">${markSvg(i + 1)}</button>`).join("")}</div>
 <button data-a="drow">Assignment</button><button data-a="dplayer">Player</button><button data-a="dadd" data-d="tool" data-k="num">Number</button><button data-a="dtext">Text</button><button data-a="dadd" data-d="tool" data-k="disc">Circle</button><button data-a="dadd" data-d="tool" data-k="ring">Ring</button><button data-a="dadd" data-d="tool" data-k="box">Box</button><button data-a="dadd" data-d="tool" data-k="cone">Cone</button><button data-a="dadd" data-d="tool" data-k="arrow">Arrow</button><button data-a="dspell">Other spell</button>
-<span class="w dim small">Picture</span><button data-a="dbg">Background</button><button data-a="dmove" class="${dia.moveBg ? "on" : ""}">Move it</button>${spells.length + npcs.size ? `<span class="w dim small">${esc(b.name)}</span><div class="w sp">${[...npcs.values()].map(o => `<button data-a="dnpc" data-d="tool" data-n="${+o.n}" title="${esc(o.text)}"><img alt="" src="https://wow.zamimg.com/modelviewer/live/webthumbs/npc/${o.n % 256}/${+o.n}.webp" draggable="false"></button>`).join("")}${spells.map(x => `<button data-a="dicon" data-d="tool" data-n="${+x}" title="${esc(spellName(x))}">${spellImg(x)}</button>`).join("")}</div>` : ""}</div>` : ""}<div id="canvas" style="width:${w}px"><div class="pic" data-d="canvas" style="aspect-ratio:1000/${p.h}">${picture(b, s, edit)}</div></div></div>`;
+<span class="w dim small">Picture</span><button data-a="dbg">Background</button><button data-a="dmove" class="${dia.moveBg ? "on" : ""}">Move it</button>${spells.length + npcs.size ? `<span class="w dim small">${esc(b.name)}</span><div class="w sp">${[...npcs.values()].map(o => `<button data-a="dnpc" data-d="tool" data-n="${+o.n}" title="${esc(o.text)}"><img alt="" src="https://wow.zamimg.com/modelviewer/live/webthumbs/npc/${o.n % 256}/${+o.n}.webp" draggable="false" onerror="this.replaceWith(this.parentNode.title.slice(0, 5))"></button>`).join("")}${spells.map(x => `<button data-a="dicon" data-d="tool" data-n="${+x}" title="${esc(spellName(x))}">${spellImg(x)}</button>`).join("")}</div>` : ""}</div>` : ""}<div id="canvas" style="width:${w}px"><div class="pic" data-d="canvas" style="aspect-ratio:1000/${p.h}">${picture(b, s, edit)}</div></div></div>`;
   if (keep) $("#tools") && ($("#tools").scrollTop = keep);
   handles();
 }
@@ -740,7 +743,15 @@ const eventMenu = (b, e, name) => [{ title: `${esc(e.text || spellName(e.spell) 
 function playerMenu(b, n) {
   const own = eventsOf(b, n), any = own.some(e => !e.off), fold = on => { for (const h of document.querySelectorAll("#dn .ph1")) { const k = "cd:" + key(h.dataset.n); on ? folded[k] = 1 : delete folded[k]; } mem.set("folded", folded); render(); };
   return [{ title: cname(n) }, edit && !isToken(n) && B1("Choose spells", () => spellWindow(n)), own.length > 0 && B1(any ? "Turn all off" : "Turn all on", () => change(() => own.forEach(e => switchEvent(b, e, n, !any)))),
+    ...[...strays(b, n)].map(([to, es]) => B1(`Give ${es.length} back to ${cname(to)}`, () => change(() => es.forEach(e => { ownEvent(b, e, n).names = [to]; })))),
+    ...(own.length || isToken(n) ? [] : plan.data.groups.filter(g => g !== G()).map(g => [g, eventsOf(B(b.enc, g) || { events: [] }, n)]).filter(([, es]) => es.length).map(([g, es]) => B1(`Copy ${es.length} from ${esc(g.name)}`, () => change(() => es.forEach(e => b.events.push({ ...copy(e), names: [n] })))))),
     "-", B1("Minimize every player", () => fold(true)), B1("Open every player", () => fold(false))];
+}
+// Cooldowns this class doesn't have, while another character of the same player does. Older versions handed them over on a switch.
+function strays(b, n) {
+  const can = (c, id) => classSpells(c).some(s => s[0] === id), by = new Map(); if (!cls(n)) return by;
+  for (const e of eventsOf(b, n)) { const to = e.spell && !can(n, e.spell) && person(n)?.chars.find(c => can(c, e.spell)); if (to) by.set(to, [...(by.get(to) || []), e]); }
+  return by;
 }
 // A player's spells. Lit ones have a line on the timeline.
 function spellWindow(name) {
@@ -825,14 +836,14 @@ function phaseMenu(b, i) {
 function timePage(b) {
   const at = group + ":" + b.enc; if (view.key !== at) Object.assign(view, { key: at, zoom: 1, off: 0, up: 0, down: 0 });
   const can = edit || canSave();
-  $("#main").innerHTML = `<div class="tl"><div class="bar"><p class="hint">${edit ? "Cooldowns: click for on or off, drag to move, Alt-drag to copy, double-click a line for a new one. Click a name to pick spells." : "Wheel over the boss casts: zoom. Wheel below: scroll. Drag: move along."} Boss casts nobody is assigned to only show in the game.</p>${edit ? `<button data-a="addcd">+ Cooldown</button><button data-a="addcast">+ Boss cast</button>` : ""}<button data-a="zoom" data-by="0.667" aria-label="Zoom out">-</button><button data-a="zoom" data-by="1.5" aria-label="Zoom in">+</button></div>
+  $("#main").innerHTML = `<div class="tl"><div class="bar"><p class="hint">${edit ? "Cooldowns: click for on or off, drag to move, Alt-drag to copy, double-click a line for a new one. Click a name to pick spells." : "Wheel over the boss casts: zoom. Wheel below: scroll. Drag: move along."}</p>${edit ? `<button data-a="addcd">+ Cooldown</button><button data-a="addcast">+ Boss cast</button>` : ""}<button data-a="allcasts" class="${mem.get("all") ? "on" : ""}" title="Also the small boss spells">All casts</button><button data-a="zoom" data-by="0.667" aria-label="Zoom out">-</button><button data-a="zoom" data-by="1.5" aria-label="Zoom in">+</button></div>
 <div id="cross" hidden><span></span></div><div class="ruler"><div class="lane" id="rl"></div></div><div class="pane" id="up"><div class="in"><div class="nms"></div><div class="clip" data-d="pan" data-m="lane"><div class="lane"></div></div></div></div><div id="div" data-d="split" title="Drag to resize"></div><div class="pane" id="dn"><div class="in"><div class="nms"></div><div class="clip" data-d="pan" data-m="lane"><div class="lane"></div></div></div></div><div id="hs" data-d="hs"><i></i></div></div>`;
   for (const p of ["#up", "#dn"]) $(p).addEventListener("wheel", e => {
     const x = e.clientX - $(p + " .clip").getBoundingClientRect().left;
     if (e.shiftKey) { e.preventDefault(); pan(view.off + (e.deltaY || e.deltaX)); } else if (x >= 0 && (p === "#up" || e.ctrlKey)) { e.preventDefault(); zoom(Math.exp(-clamp(e.deltaY, -100, 100) * .0022), x); }
     else if (e.deltaX) pan(view.off + e.deltaX);
   }, { passive: false });
-  $("#up").onscroll = () => { view.up = $("#up").scrollTop; }; $("#dn").onscroll = () => { view.down = $("#dn").scrollTop; };
+  $("#up").onscroll = () => { view.up = $("#up")?.scrollTop ?? view.up; }; $("#dn").onscroll = () => { view.down = $("#dn")?.scrollTop ?? view.down; };
   drawTime(b, can); $("#up").scrollTop = view.up || 0; $("#dn").scrollTop = view.down || 0;
 }
 function drawTime(b = B(), can = edit || canSave(), length) {
@@ -845,23 +856,28 @@ function drawTime(b = B(), can = edit || canSave(), length) {
     if (here.length) lrows.push({ s, l, here: here.sort((x, y) => x.at - y.at) });
   }
   lrows.sort((x, y) => x.here[0].at - y.here[0].at || x.l.id - y.l.id);
-  const castFor = new Map();
-  for (const e of b.events) { const c = castOf(e, tl); if (!c) continue; const id = kk(c.a, c.c.n); castFor.set(e, { ...c, id }); (uses.get(id) || uses.set(id, []).get(id)).push(`${e.names.map(cname).join(", ")}: ${esc(e.text || spellName(e.spell) || "Reminder")}${e.off ? ` <span class="dim">(off)</span>` : ""}`); }
+  const castFor = new Map(), pickedFor = new Set();
+  for (const e of b.events) { const c = castOf(e, tl); if (!c) continue; const id = kk(c.a, c.c.n); castFor.set(e, { ...c, id }); if (c.picked) pickedFor.add(id); (uses.get(id) || uses.set(id, []).get(id)).push(`${e.names.map(cname).join(", ")}: ${esc(e.text || spellName(e.spell) || "Reminder")}${e.off ? ` <span class="dim">(off)</span>` : ""}`); }
   const icon = (sp, f, y, edge, o, mv) => `<div class="ev${f.over ? " over" : ""}${o.e?.off ? " off" : ""}${mv ? " mv" : ""}" ${mv ? `data-a="ev" ` : ""}data-d="${mv ? "ev" : ""}" data-m="ev" data-t="${act(o)}" style="left:${X(f.at)}px;top:${y + 1}px;border-color:${edge}">${spellImg(sp)}</div>`;
   const OVER = `<span style="color:#ff9040">The phase has ended by then, so this won't happen</span>`, when = (f, ph) => `${time(f.at)} in the fight, ${phName(ph)}`, hint = t => can ? [`<span style="color:var(--me)">${t}</span>`] : [];
   const stripe = (i, y) => i % 2 ? `<i class="st" style="top:${y}px"></i>` : "";
   // Boss casts, one row per spell name.
   const byName = new Map(); let up = "", upN = "", y = 0;
-  for (const a of tl.abilities) for (const c of a.casts) { const f = fight(tl, a.ph, c.t); (byName.get(a.name) || byName.set(a.name, []).get(a.name)).push({ a, c, ...f, id: kk(a, c.n) }); }
+  for (const a of tl.abilities) for (const c of a.casts) {
+    const f = fight(tl, a.ph, c.t), id = kk(a, c.n), wanted = links.has(id) || pickedFor.has(id);
+    if ((!a.less || wanted || mem.get("all")) && (wanted || !f.over)) (byName.get(a.name) || byName.set(a.name, []).get(a.name)).push({ a, c, ...f, id });
+  }
   [...byName].sort((x, z) => Math.min(...x[1].map(c => c.at)) - Math.min(...z[1].map(c => c.at)) || x[0].localeCompare(z[0])).forEach(([n, cs], i) => {
     up += stripe(i, y); upN += `<div>${spellImg(cs[0].a.spell, "ic")} ${esc(n)}</div>`;
     for (const c of cs) {
       const col = c.a.color?.length === 3 ? `rgb(${c.a.color.map(v => Math.round(v * 255)).join()})` : "#b3b3b3", edge = links.has(c.id) ? "#40ff66" : col; T.casts.push({ at: c.at, spell: c.a.spell, edge });
+      const long = (from, s, top, h) => { up += `<i class="ab" style="left:${X(from)}px;top:${y + top}px;width:${X(Math.max(0, Math.min(s, len - from)))}px;height:${h}px;background:${col};opacity:.35"></i>`; };
+      if (!c.over) { if (c.a.cast > 0) long(c.at - c.a.cast, c.a.cast, 9, 4); if (c.a.dur > 0) long(c.at, c.a.dur, 4, 14); }
       up += icon(c.a.spell, c, y, edge, { tip: [`${esc(n)} ${c.c.n}${c.a.of ? " of " + c.a.of : ""}`, when(c, c.a.ph), ...(c.over ? [OVER] : []), ...(links.get(c.id) || []), ...(uses.get(c.id) || []), ...hint("Right-click to assign players or add a cooldown")], menu: () => castMenu(b, c.a, c.c) });
     }
     y += ROWH;
   });
-  if (!y) { upN = `<div class="dim" style="overflow:visible">No boss casts used in this plan yet.</div>`; y = ROWH; }
+  if (!y) { upN = `<div class="dim" style="overflow:visible">${tl.abilities.length ? "No boss casts to show. Try All casts." : "No boss casts yet. Press Export in the game and Import here, or add them with + Boss cast."}</div>`; y = ROWH; }
   const upH = y + 2; y = 0; let dn = "", dnN = "";
   const head = (k, t, n) => { dnN += `<div class="h">${foldBtn(k)}${t}${folded[k] ? ` <span class="dim">${n}</span>` : ""}</div>`; y += ROWH; };
   head("links", "Assignments linked to casts", lrows.length);
@@ -946,6 +962,31 @@ function charMenu(p, j) {
     p.chars.length > 1 && B1("Split off as another player", () => pchange(() => all.push({ role: p.role, chars: p.chars.splice(j, 1) }))), SUB("Belongs to", () => all.filter(x => x !== p).map(x => B1(esc(personName(x)), () => pchange(() => { x.chars.push(p.chars.splice(j, 1)[0]); drop(); })))), RED("Remove character", () => pchange(() => { p.chars.splice(j, 1); drop(); }))];
 }
 
+/* ------------------------------------------------------------------ the Northern Sky note, the same as ns.BuildNote in the addon */
+function buildNote(b, g = G()) {
+  const tl = timeline(b), out = [`EncounterID:${b.enc};Name:${b.name} ${g.name};Difficulty:${plan.data.difficulty || "Mythic"}`];
+  const bare = l => l.names.map(nm).join(" "), num2 = v => String(+(+v).toFixed(2)), plain = t => t.replace(/[;|\n]/g, " ");
+  const block = (type, first, last) => {
+    const ls = b.sections.filter(s => s.type === type).flatMap(s => (s.lines || []).flatMap(l => l.names.length ? [bare(l)] : type === "soakgroups" ? ["-"] : []));
+    if (ls.length) out.push(first, ...ls, last);
+  };
+  block("kicks", "intstart", "intend"); block("soakgroups", "transitionStart", "transitionEnd");
+  for (const s of b.sections) if (s.type === "note") {
+    out.push(s.title); for (const l of s.lines || []) if (l.names.length || l.note) out.push((l.label ? l.label + " - " : "") + bare(l) + (l.note ? ` (${l.note})` : ""));
+  }
+  const by = new Map();
+  for (const s of b.sections) for (const l of s.lines || []) if (l.links && !l.mute && l.names.length) for (const k of l.links) for (const t of linkTimes(k, tl)) {
+    const text = l.say || s.title + (l.label ? " " + l.label : ""), lead = l.lead || 8, id = [k.ph, t, text, k.spell, lead].join("^");
+    if (!by.has(id)) by.set(id, { t, ph: k.ph, text, spell: k.spell, lead, names: new Set() }); for (const n of l.names) by.get(id).names.add(nm(n));
+  }
+  for (const r of [...by.values()].sort((x, y) => x.ph - y.ph || x.t - y.t || (x.text < y.text ? -1 : x.text > y.text ? 1 : 0)))
+    out.push(`time:${num2(Math.max(1, r.t))};ph:${num2(r.ph)};tag:${[...r.names].join(" ")};text:${plain(r.text)};${r.spell > 0 ? `spellid:${r.spell};` : ""}dur:${Math.floor(r.lead)};`);
+  for (const e of [...b.events].sort((x, y) => x.ph - y.ph || x.t - y.t)) if (!e.off && e.names.length && (e.spell || e.text))
+    out.push(`time:${num2(e.t)};ph:${num2(e.ph)};tag:${bare(e)};${e.text ? `text:${plain(e.text)};` : ""}${e.spell ? `spellid:${e.sid || e.spell};` : ""}${e.x ? e.x + ";" : ""}`);
+  if (b.extra) out.push(b.extra);
+  return out.join("\n") + "\n";
+}
+
 /* ------------------------------------------------------------------ text for the game */
 async function pipe(bytes, stream) { return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer()); }
 const b64 = z => { let s = ""; for (let i = 0; i < z.length; i += 4096) s += String.fromCharCode(...z.subarray(i, i + 4096)); return btoa(s); };
@@ -1024,9 +1065,11 @@ const ACT = {
       prompt1("Cast times of " + name, "", w => { const ts = parseTimes(w), tl = timeline(b); if (ts.length) change(() => { const by = {}; for (const t of ts) { const [ph, at] = phaseAt(tl, t); if (!by[ph]) b.custom.push(by[ph] = { spell: id, name, ph, times: [] }); by[ph].times.push(at); } }); }, "Fight times as on the ruler, with spaces between. For example 0:20 1:05 4:50.");
     }, "For a spell that isn't on the timeline yet.");
   },
-  copy: async () => textDialog("Copy for the game", "In WoW: /gna, More, Paste from the browser. For each boss the newest version wins.", await toGame(), "Copy", copyBox),
-  paste: () => textDialog("Paste from the game", "In WoW: /gna, More, Copy for the browser, then Ctrl+C. " + (plan ? "For each boss the newest version wins." : ""), "", "Use it", async (text, d) => {
-    const p = await fromGame(text); if (!p) return say("That isn't a plan from the game, or part of it is missing. Copy it again.", true), d.$("p").innerHTML = `<span style="color:#ffb040">That isn't a plan from the game, or part of it is missing. Copy it again.</span>`;
+  allcasts() { mem.set("all", mem.get("all") ? null : 1); render(); },
+  note() { const b = B(); textDialog(`Note: ${b.name} ${G().name}`, "For Northern Sky Raid Tools, the same text as Copy note in the game. Paste it into a new shared reminder there.", buildNote(b), "Copy", copyBox); },
+  copy: async () => textDialog("Export", "In WoW: /gna, More, Import. For each boss the newest version wins.", await toGame(), "Copy", copyBox),
+  paste: () => textDialog("Import", "In WoW: /gna, More, Export, then Ctrl+C. " + (plan ? "For each boss the newest version wins." : ""), "", "Import", async (text, d) => {
+    const p = await fromGame(text); if (!p) return say("That isn't an exported plan, or part of it is missing. Copy it again.", true), d.$("p").innerHTML = `<span style="color:#ffb040">That isn't an exported plan, or part of it is missing. Copy it again.</span>`;
     d.close(); const was = plan && copy(plan.data);
     if (plan && plan.data.id === p.data.id) { const n = mergePlan(plan, p); if (!n) { mem.set("draft", plan); dirty = true; render(); return say("The page already had the newest version of every boss."); } undo.push(was); } else { plan = p; undo = was ? [was] : []; enc = 0; }
     changed();
