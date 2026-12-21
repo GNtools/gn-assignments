@@ -15,8 +15,9 @@ a{color:var(--link)}
 @supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:#576385 #1f2430}}
 .ic{width:1.25em;height:1.25em;vertical-align:-.25em;object-fit:cover;background:#333}
 
-#app{height:100dvh;display:grid;grid-template:auto minmax(0,1fr) auto/160px minmax(0,1fr);gap:10px 12px;padding:10px 12px;max-width:1900px;margin:auto}
-#side{grid-row:1/4;display:flex;flex-direction:column;gap:4px;overflow:hidden}
+#app{height:100dvh;display:grid;grid-template:auto auto minmax(0,1fr) auto/160px minmax(0,1fr);gap:10px 12px;padding:10px 12px;max-width:1900px;margin:auto}
+#bar{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px;align-items:center}#bar .brand{font-weight:400;color:var(--gold);margin-right:auto}#bar .btns{display:flex;flex-wrap:wrap;gap:6px;align-items:center}#bar label{display:flex;gap:5px;align-items:center;color:var(--dim)}
+#side{grid-row:2/5;display:flex;flex-direction:column;gap:4px;overflow:hidden}
 #side>button,#bosses button{width:100%;flex:none;text-align:left}
 #bosses{display:flex;flex-direction:column;gap:3px;margin-top:6px;overflow:auto;flex:1}
 #bosses .none{color:#909090}
@@ -172,7 +173,7 @@ select{background:var(--btn);border:1px solid var(--edge);height:26px;padding:0 
 
 @media(max-width:820px){
 body{overflow:auto}
-#app{height:auto;min-height:100dvh;grid-template:auto auto auto auto/minmax(0,1fr);gap:8px;padding:8px}
+#app{height:auto;min-height:100dvh;grid-template:auto auto auto auto auto/minmax(0,1fr);gap:8px;padding:8px}
 #side{grid-row:auto}#bosses{flex-direction:row;margin:0;padding-bottom:4px}#bosses button{width:auto}
 #side>button{width:auto}.season .name{font-size:13px}
 button,select{height:34px}.fold{height:26px;width:28px}.bh button{height:26px}

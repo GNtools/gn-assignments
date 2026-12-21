@@ -10,6 +10,7 @@ const GRID = 24, GAP = 8, ROWH = 22;
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
 const copy = v => JSON.parse(JSON.stringify(v));
+const VERSION = "2.8.2"; // the addon version this page matches
 const now = () => Math.floor(Date.now() / 1000);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const mem = {
@@ -596,11 +597,16 @@ function swapDialog(out) {
 }
 
 /* ------------------------------------------------------------------ frame */
+// The bar along the top: the name, the version and every button.
+function bar(buttons) {
+  let el = $("#bar"); if (!el) { el = document.createElement("div"); el.id = "bar"; $("#app").prepend(el); }
+  el.innerHTML = `<b class="brand">GN Assignments <span class="dim">${VERSION}</span></b><div class="btns">${buttons}</div>`;
+}
 function render() {
   tip();
   document.body.classList.toggle("arr", edit); document.body.classList.toggle("ed", edit || canSave());
   if (!plan) {
-    $("#side").innerHTML = $("#head").innerHTML = ""; $("#foot").innerHTML = `<span id="status"></span>`;
+    bar(`<button data-a="paste">Import</button>`); $("#side").innerHTML = $("#head").innerHTML = ""; $("#foot").innerHTML = `<span id="status"></span>`;
     $("#main").innerHTML = `<div class="start"><h1>No plan here yet</h1><span>In WoW type /gna, choose More, then Export and press Ctrl+C.</span><div><button class="go" data-a="paste">Import</button></div></div>`; return;
   }
   if (!G()) group = 1;
@@ -610,9 +616,9 @@ function render() {
   $("#side").innerHTML = `<button data-a="group">${esc(G().name)} &#9662;</button><div id="bosses">${seasonBosses(s, G(), true).map(x => `<button data-a="boss" data-m="boss" data-enc="${+x.enc}" class="${x.enc === enc ? "on" : ""}${x.sections.length ? "" : " none"}">${esc(x.name)}</button>`).join("")}</div>
 <div class="season"><button data-a="season" data-by="-1" class="${SEASONS[s - 2] ? "" : "off"}" aria-label="Season before">&lt;</button><button class="name" data-m="season" data-a="none">${SEASONS[s - 1][0]}</button><button data-a="season" data-by="1" class="${SEASONS[s] ? "" : "off"}" aria-label="Next season">&gt;</button></div>`;
   if (keep) $("#bosses").scrollLeft = keep;
-  $("#head").innerHTML = `<h1>${b ? esc(b.name) : "No bosses"} <span class="dim">${esc(G().name)}</span></h1><div class="tabs">${[["boss", "Assignments"], ["timeline", "Timeline"], ["roster", "Roster"], ["players", "Players"]].map(([k, n]) => `<button data-a="tab" data-tab="${k}" class="${tab === k ? "on" : ""}">${n}</button>`).join("")}</div>
-<label>I am <select id="me" aria-label="I am"><option value="">nobody</option>${plan.data.players.map(personName).sort((x, y) => x.localeCompare(y)).map(n => `<option${n === me ? " selected" : ""}>${esc(n)}</option>`).join("")}</select></label>${undo.length ? `<button data-a="undo">Undo</button>` : ""}<button data-a="edit" class="${edit ? "on" : ""}">${edit ? "Editing" : "Edit"}</button>`;
-  $("#foot").innerHTML = `${dirty ? `<button class="go" data-a="save">Save for everyone</button><button data-a="discard">Discard</button>` : ""}<button data-a="paste">Import</button><button data-a="copy">Export</button>${B() ? `<button data-a="note">Export note</button>` : ""}<span id="status"></span>`;
+  $("#head").innerHTML = `<h1>${b ? esc(b.name) : "No bosses"} <span class="dim">${esc(G().name)}</span></h1><div class="tabs">${[["boss", "Assignments"], ["timeline", "Timeline"], ["roster", "Roster"], ["players", "Players"]].map(([k, n]) => `<button data-a="tab" data-tab="${k}" class="${tab === k ? "on" : ""}">${n}</button>`).join("")}</div>`;
+  bar(`${dirty ? `<button class="go" data-a="save">Save for everyone</button><button data-a="discard">Discard</button>` : ""}${B() ? `<button data-a="note">Export note</button>` : ""}<button data-a="copy">Export</button><button data-a="paste">Import</button><label>I am <select id="me" aria-label="I am"><option value="">nobody</option>${plan.data.players.map(personName).sort((x, y) => x.localeCompare(y)).map(n => `<option${n === me ? " selected" : ""}>${esc(n)}</option>`).join("")}</select></label>${undo.length ? `<button data-a="undo">Undo</button>` : ""}<button data-a="edit" class="${edit ? "on" : ""}">${edit ? "Editing" : "Edit"}</button>`);
+  $("#foot").innerHTML = `<span id="status"></span>`;
   say("");
   const scroll = $(".page")?.scrollTop, side = $(".rost .l")?.scrollTop, where = enc + tab + group;
   if (!b) $("#main").innerHTML = ""; else ({ boss: bossPage, timeline: timePage, roster: rosterPage, players: playersPage })[tab](b);
@@ -679,12 +685,12 @@ function jobsHtml(b) {
 }
 function checkHtml(b) {
   if (!b.roster.length) return [];
-  const on = new Map(b.roster.map(n => [person(n), n])), has = new Set(b.roster.map(key)), miss = new Set(), wrong = new Map();
+  const on = new Map(b.roster.map(n => [person(n), n])), has = new Set(b.roster.map(key)), miss = new Map(), wrong = new Map();
   for (const s of b.sections) for (const l of s.lines || []) for (const n of l.names) {
     const k = key(n), p = person(n); if (isToken(n) || has.has(k)) continue;
-    const c = p && on.get(p); if (!c) miss.add(nm(n)); else if (chars.has(k) && p.nick?.toLowerCase() !== k) wrong.set(nm(n), nm(c));
+    const c = p && on.get(p); if (!c) { const w = miss.get(nm(n)) || new Map(); w.set(s, [...(w.get(s) || []), l.label || ""]); miss.set(nm(n), w); } else if (chars.has(k) && p.nick?.toLowerCase() !== k) wrong.set(nm(n), nm(c));
   }
-  return [miss.size ? `<span style="color:#ff6060">Assigned but not on this boss's roster:</span> ${esc([...miss].join(", "))}` : "", wrong.size ? `<span style="color:#ffb040">Assigned on a different character:</span> ${esc([...wrong].map(([x, y]) => `${x} (roster has ${y})`).join(", "))}` : ""].filter(Boolean);
+  return [miss.size ? `<span style="color:#ff6060">Assigned but not on this boss's roster:</span> ${[...miss].map(([x, m]) => { const w = [...m].map(([s, ls]) => ls.length === 1 && ls[0] && ls[0].length <= 14 ? `${s.title}: ${ls[0]}` : s.title); return `${esc(x)} <span class="dim">(${esc(w.length > 3 ? w.slice(0, 3).join(", ") + `, ${w.length - 3} more` : w.join(", "))})</span>`; }).join(", ")}` : "", wrong.size ? `<span style="color:#ffb040">Assigned on a different character:</span> ${esc([...wrong].map(([x, y]) => `${x} (roster has ${y})`).join(", "))}` : ""].filter(Boolean);
 }
 function boxHtml(b, s, tl) {
   const shut = closed(s), mark = [s.hide && "hidden", TYPE_MARK[s.type]].filter(Boolean).join(", ");
@@ -1279,7 +1285,7 @@ function takeIn(p, want) {
     fillBosses(plan.data); if (parts.assign || parts.group) for (const k of ["spells", "times", "casts", "art"]) plan[k] = code.made > plan.made ? { ...plan[k], ...code[k] } : { ...code[k], ...plan[k] };
     shared = true; said.push(`${touched.length} boss page(s) updated.`);
   }
-  if (parts.personal) { Object.assign(own, copy(personal)); keepOwn(); said.push(`Your own reminders are in on ${Object.values(personal).filter(v => v.events.length).length} boss(es).`); }
+  if (parts.personal) { Object.assign(own, copy(personal)); keepOwn(); const got = Object.entries(personal).filter(([, v]) => v.events.length).map(([k, v]) => `${esc(plan.data.groups.flatMap(g => g.bosses).find(x => x.enc === +k)?.name || k)} ${v.events.length}`); said.push(got.length ? `Your own reminders: ${got.join(", ")}.` : "No own reminders in it."); }
   if (was || parts.personal) { const entry = parts.personal ? { mine: mineWas, ...(shared === true && was ? { data: was } : {}) } : shared === true && was; if (entry) undo.push(entry); } if (shared === true && !was) undo = [];
   if (shared) changed(); else render();
   return [said.join(" "), true];
