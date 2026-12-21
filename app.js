@@ -572,7 +572,7 @@ function jobsSub(b, name) {
     return bs.length > 1 ? SUB(label(h.name, h.n), () => [B1("On " + esc(b.name), () => take(h.name, [b])), B1(`On all ${bs.length} bosses with both`, () => take(h.name, bs))]) : B1(label(h.name, h.n), () => take(h.name, [b]));
   })] : [];
   const others = sorted(b.roster).filter(o => key(o) !== key(name) && (me1 || by.has(key(o))));
-  return [all.length > 0 && SUB("Take over from", () => [...part("No longer on this boss", all.filter(h => !h.on)), ...part("On this boss", all.filter(h => h.on))]),
+  return [!me1 && all.length > 0 && SUB("Take over from", () => [...part("No longer on this boss", all.filter(h => !h.on)), ...part("On this boss", all.filter(h => h.on))]),
     others.length > 0 && SUB("Trade assignments with", () => others.map(o => B1(label(o, by.get(key(o))?.n || 0), () => { change(() => swapOnBoss(b, o, name, "trade")); say(`${nm(name)} and ${nm(o)} traded assignments on ${b.name}.`); })))];
 }
 // how: "take" (inn gets out's jobs on top of their own) or "trade" (both ways) leave the roster as it is.
@@ -688,7 +688,7 @@ function checkHtml(b) {
 }
 function boxHtml(b, s, tl) {
   const shut = closed(s), mark = [s.hide && "hidden", TYPE_MARK[s.type]].filter(Boolean).join(", ");
-  const head = `<div class="bh" data-d="box" data-m="box"><span class="ttl">${esc(s.title)}</span>${edit && mark ? `<span class="mark">${mark}</span>` : ""}${s.hide ? `<button data-a="peek" title="This box is hidden: raiders don't see it, and it stays in the note. Right-click its title to change that.">${shut ? "Show" : "Fold"}</button>` : ""}${edit && s.lines && !shut ? `<button data-a="addrow">+ Row</button>` : ""}</div>`;
+  const head = `<div class="bh" data-d="box" data-m="box"><span class="ttl">${esc(s.title)}</span>${edit && mark ? `<span class="mark">${mark}</span>` : ""}${edit && s.lines && !shut ? `<button data-a="addrow">+ Row</button>` : ""}${s.hide ? `<button data-a="peek" title="This box is hidden: raiders don't see it, and it stays in the note. Right-click its title to change that.">${shut ? "Show" : "Fold"}</button>` : ""}</div>`;
   let body = "";
   if (shut) return `<div class="card shut" data-s="${+s.id}">${head}</div>`;
   if (s.pic) body = `<div class="pic" data-a="open" data-m="box" style="aspect-ratio:1000/${num(s.pic.h, 600)}">${picture(b, s)}</div>`;
