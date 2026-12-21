@@ -10,7 +10,7 @@ const GRID = 24, GAP = 8, ROWH = 22;
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
 const copy = v => JSON.parse(JSON.stringify(v));
-const VERSION = "2.8.7"; // the addon version this page matches
+const VERSION = "2.8.8"; // the addon version this page matches
 const now = () => Math.floor(Date.now() / 1000);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const mem = {
@@ -350,6 +350,10 @@ const eventsOf = (b, name) => b.events.filter(e => e.names.some(n => key(n) === 
 const cdLen = (id, e) => e?.cd || cdOf[id];
 // Reminder options are kept the way NSRT writes them: "TTS:true;dur:5".
 const getField = (x, k) => { for (const p of (x || "").split(";")) { const m = /^\s*([A-Za-z]+):(.*)$/.exec(p); if (m && m[1] === k) return m[2]; } };
+// Words it reads out, or a sound: enough for a reminder without a spell or text.
+const spoken = x => { const t = getField(x, "TTS"); return t && t !== "true" && t !== "false" ? t : ""; };
+const remindable = e => e.spell || e.text || spoken(e.x) || getField(e.x, "sound");
+const evLabel = e => e.text || spellName(e.spell) || (spoken(e.x) ? `"${spoken(e.x)}"` : getField(e.x, "sound") ? "Sound only" : "Reminder");
 function setField(x, k, v) {
   const out = []; let done = false;
   for (const p of (x || "").split(";").filter(Boolean)) { const m = /^\s*([A-Za-z]+):/.exec(p); if (m?.[1] !== k) out.push(p); else if (v && !done) { out.push(k + ":" + v); done = true; } }
@@ -994,7 +998,7 @@ function castMenu(b, a, c) {
     SUB("Add a cooldown here", () => cooldownSub(b, (n, sp, tx) => addEvent(b, atCast(), n, sp, tx, ref(a, c.n)))), only,
     ...(cu ? ["-", B1("Change cast times", () => { const st = fight(timeline(b), a.ph, 0).at; prompt1("Cast times", cu.times.map(t => time(t + st)).join(" "), v => change(() => { cu.times = parseTimes(v).map(t => Math.max(0, t - st)); }), "Fight times as on the ruler, with spaces between."); }), RED("Remove this spell", () => change(() => b.custom.splice(b.custom.indexOf(cu), 1)))] : [])];
 }
-const eventMenu = (b, e, name) => [{ title: `${esc(e.text || spellName(e.spell) || "Reminder")}, ${time(fight(timeline(b), e.ph, e.t).at)}` },
+const eventMenu = (b, e, name) => [{ title: `${esc(evLabel(e))}, ${time(fight(timeline(b), e.ph, e.t).at)}` },
   B1("Options", () => cooldownOptions(b, e, name)), RED("Delete", () => change(() => { e = ownEvent(b, e, name); b.events.splice(b.events.indexOf(e), 1); }, [b]))];
 function playerMenu(b, n) {
   const own = eventsOf(b, n), any = own.some(e => !e.off), fold = on => { for (const h of document.querySelectorAll("#dn .ph1")) { const k = (h.dataset.own ? "mine:" : "cd:") + key(h.dataset.n); on ? folded[k] = 1 : delete folded[k]; } mem.set("folded", folded); render(); };
@@ -1053,7 +1057,7 @@ ${s ? `<b>Casts</b><div class="lk">${e.links.map(k => esc(linkText(k, timeline(b
   d.f.onsubmit = ev => {
     ev.preventDefault(); const v = new FormData(d.f), T1 = k => (v.get(k) || "").replace(/[|;]/g, "").trim(), sec = k => { const t = parseTime(T1(k)); return t > 0 ? t : undefined; }, bad = t => { d.$("[data-h]").innerHTML = `<span style="color:#ff9040">${t}</span>`; };
     if (!here(b) || !(s ? b.sections.includes(s) && s.lines.includes(e) : b.events.includes(e))) return bad(`This ${s ? "row" : "cooldown"} changed in the meantime. Close this and open it again.`);
-    const text = T1("text"); if (!s && !text && !e.spell) return bad("A reminder without a spell needs a text.");
+    const text = T1("text"); if (!s && !text && !e.spell && !(T1("tts") === "own" && T1("say")) && !T1("sound")) return bad("A reminder without a spell needs a text, words to read out or a sound.");
     const cd = sec("cd"), ch = clamp(Math.floor(+T1("ch") || 1), 1, 10), sid = Math.floor(+T1("sid")) || 0, glow = [...v.getAll("glow"), ...strangers], num = k => { const t = sec(k); return t ? String(+t.toFixed(2)) : ""; }, set = (o, k, x) => { if (x) o[k] = x; else delete o[k]; };
     const fields = { DisplayType: T1("display"), TTS: T1("tts") === "own" ? T1("say") || "true" : T1("tts"), countdown: sec("count") ? String(Math.max(1, Math.floor(sec("count")))) : "", dur: num("dur"), TTSTimer: num("timer"), colors: T1("color"), sound: T1("sound"), glowunit: glow.join(" ") };
     if (s) {
@@ -1149,7 +1153,7 @@ function drawTime(b = B(), can = edit || canSave(), length) {
   const drawUse = (x, n, bars, o) => {
     const e = x.e, c = castFor.get(e), col = color(n), long = (s, op) => { dn += `<i class="ab" style="left:${X(x.at)}px;top:${y + 4}px;width:${X(Math.min(s, len - x.at))}px;height:${ROWH - 8}px;background:${col};opacity:${op}"></i>`; };
     if (bars && !x.over && !e.off) { if (x.cd) long(x.cd, .2); if (e.len) long(e.len, .45); }
-    dn += icon(e.spell, x, y, x.early ? "#ff3333" : "#000", { e, n, y, b: o, tip: [esc(e.text || spellName(e.spell) || "Reminder"), `${esc(nm(n))}, ${when(x, e.ph)}`, ...(c ? [`For ${esc(c.a.name)} ${c.c.n}`] : []), ...(x.early ? [`<span style="color:#ff6060">Still on cooldown from the last use</span>`] : []), ...(x.over ? [OVER] : []), ...(e.off ? [`<span style="color:#ff9040">Off: not in the note or in Your jobs</span>`] : e.job ? ["Shows in Your jobs"] : []), ...hint(edit ? `Click to turn ${e.off ? "on" : "off"}, drag to move, Alt-drag to copy, right-click for options` : "Right-click for options", o.personal)], menu: () => eventMenu(o, e, n) }, true);
+    dn += icon(e.spell, x, y, x.early ? "#ff3333" : "#000", { e, n, y, b: o, tip: [esc(evLabel(e)), `${esc(nm(n))}, ${when(x, e.ph)}`, ...(c ? [`For ${esc(c.a.name)} ${c.c.n}`] : []), ...(x.early ? [`<span style="color:#ff6060">Still on cooldown from the last use</span>`] : []), ...(x.over ? [OVER] : []), ...(e.off ? [`<span style="color:#ff9040">Off: not in the note or in Your jobs</span>`] : e.job ? ["Shows in Your jobs"] : []), ...hint(edit ? `Click to turn ${e.off ? "on" : "off"}, drag to move, Alt-drag to copy, right-click for options` : "Right-click for options", o.personal)], menu: () => eventMenu(o, e, n) }, true);
   };
   const drawPlayer = (n, o = b, all = who.get(key(n))) => {
     const me1 = !!o.personal, uses = all.sort((p, q) => p.at - q.at), by = new Map(), ord = new Map(classSpells(n).map((s, i) => [s[0], i]));
@@ -1253,7 +1257,7 @@ function buildNote(b, g = G()) {
   }
   for (const r of [...by.values()].sort((x, y) => x.ph - y.ph || x.t - y.t || (x.text < y.text ? -1 : x.text > y.text ? 1 : 0)))
     out.push(`time:${num2(Math.max(1, r.t))};ph:${num2(r.ph)};tag:${[...r.names].join(" ")};text:${plain(r.text)};${r.spell > 0 ? `spellid:${r.spell};` : ""}dur:${Math.floor(r.lead)};${r.x ? r.x + ";" : ""}`);
-  for (const e of [...b.events].sort((x, y) => x.ph - y.ph || x.t - y.t)) if (!e.off && e.names.length && (e.spell || e.text))
+  for (const e of [...b.events].sort((x, y) => x.ph - y.ph || x.t - y.t)) if (!e.off && e.names.length && remindable(e))
     out.push(`time:${num2(e.t)};ph:${num2(e.ph)};tag:${bare(e)};${e.text ? `text:${plain(e.text)};` : ""}${e.spell ? `spellid:${e.sid || e.spell};` : ""}${e.x ? e.x + ";" : ""}`);
   if (b.extra) out.push(b.extra);
   return out.join("\n") + "\n";
