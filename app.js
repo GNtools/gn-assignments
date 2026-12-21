@@ -10,7 +10,7 @@ const GRID = 24, GAP = 8, ROWH = 22;
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
 const copy = v => JSON.parse(JSON.stringify(v));
-const VERSION = "2.9.3"; // the addon version this page matches
+const VERSION = "2.9.4"; // the addon version this page matches
 const now = () => Math.floor(Date.now() / 1000);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const mem = {
@@ -33,7 +33,7 @@ const SEASONS = [
 const TYPES = [["names", "Normal"], ["note", "Normal, and printed as text in the note"], ["kicks", "Kick order for NSRT's kick display"], ["soakgroups", "Ula'tek intermission soaks for NSRT (rows = group 1, 2, 3)"], ["immune", "Immunities (warns about classes without one)"]];
 const TYPE_MARK = { note: "in note", kicks: "kicks, in note", soakgroups: "soak groups, in note", immune: "immunities" };
 // Classes with an immunity: Ice Block, Divine Shield, Aspect of the Turtle, Cloak of Shadows.
-const IMMUNE = new Set(["MAGE", "PALADIN", "HUNTER", "ROGUE", "DEMONHUNTER"]);
+const IMMUNE = new Set(["MAGE", "PALADIN", "HUNTER", "ROGUE"]);
 function noImmunity(b) {
   const out = new Map();
   for (const s of b.sections) if (s.type === "immune") for (const l of s.lines || []) for (const n of l.names) { const c = CLASSES[cls(n)]?.[0]; if (c && !IMMUNE.has(c) && !out.has(key(n))) out.set(key(n), [n, s.title + (l.label ? ": " + l.label : "")]); }
