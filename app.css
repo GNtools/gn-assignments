@@ -189,3 +189,5 @@ button,select{height:34px}.fold{height:26px;width:28px}.bh button{height:26px}
 #win{grid-template-columns:minmax(0,1fr);width:100%}#win header{grid-column:1;flex-wrap:wrap}#tools{width:auto;max-height:30dvh;order:3}
 }
 .parts{display:flex;flex-wrap:wrap;gap:6px 18px;margin:0 0 8px}.parts label{display:flex;gap:6px;align-items:center;cursor:pointer}.dlg .parts input{width:auto;margin:0}.dlg button:disabled{opacity:.4}
+
+.sugg{display:flex;flex-direction:column;gap:3px;margin:4px 0}.sugg button{text-align:left}.sugg .ic{width:16px;height:16px;vertical-align:middle}

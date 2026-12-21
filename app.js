@@ -10,7 +10,7 @@ const GRID = 24, GAP = 8, ROWH = 22;
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
 const copy = v => JSON.parse(JSON.stringify(v));
-const VERSION = "2.8.9"; // the addon version this page matches
+const VERSION = "2.9.0"; // the addon version this page matches
 const now = () => Math.floor(Date.now() / 1000);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const mem = {
@@ -351,6 +351,17 @@ const cdLen = (id, e) => e?.cd || cdOf[id];
 // Reminder options are kept the way NSRT writes them: "TTS:true;dur:5".
 const getField = (x, k) => { for (const p of (x || "").split(";")) { const m = /^\s*([A-Za-z]+):(.*)$/.exec(p); if (m && m[1] === k) return m[2]; } };
 // Words it reads out, or a sound: enough for a reminder without a spell or text.
+// Spells known by name: the plan's, every listed cooldown, and ones looked up before.
+function findSpells(q, most = 6) {
+  q = String(q || "").trim().toLowerCase(); if (!q) return [];
+  const ids = new Set([...Object.keys(plan?.spells || {}), ...Object.keys(listed), ...Object.keys(known)].map(Number)), out = [];
+  if (+q > 0) ids.add(Math.floor(+q));
+  for (const id of ids) { const n = spellName(id), at = n.toLowerCase().indexOf(q); if (id > 0 && at >= 0) out.push({ id, name: n, start: at === 0 }); }
+  return out.sort((a, b) => b.start - a.start || a.name.length - b.name.length || a.id - b.id).slice(0, most);
+}
+const spellPick = (title, done) => prompt1(title, "", async v => { const id = +v > 0 ? Math.floor(+v) : findSpells(v, 1)[0]?.id; if (!id) return say(`No spell found for "${v}".`, true); if (!known[id] && !listed[id]) await ask(id); done(id); }, "A spell ID (the number in its Wowhead address) or part of its name.", t => findSpells(t).map(s => [`${spellImg(s.id, "ic")} ${esc(s.name)} <span class="dim">${s.id}</span>`, s.id]));
+// Northern Sky skips a line with neither text nor spell: a hidden one, or one that only speaks or plays, gets the words read out (or a dot) as an invisible text.
+const noteParts = e => e.hide || !e.text && !e.spell ? [e.text || spoken(e.x) || ".", setField(setField(e.x, "DisplayType", "Text"), "colors", "1 1 1 0")] : [e.text, e.x];
 const spoken = x => { const t = getField(x, "TTS"); return t && t !== "true" && t !== "false" ? t : ""; };
 const remindable = e => e.spell || e.text || spoken(e.x) || getField(e.x, "sound");
 const evLabel = e => e.text || spellName(e.spell) || (spoken(e.x) ? `"${spoken(e.x)}"` : getField(e.x, "sound") ? "Sound only" : "Reminder");
@@ -433,9 +444,11 @@ function dialog(html, big) {
   f.querySelector("[data-x]")?.addEventListener("click", close);
   return { f, close, $: s => f.querySelector(s) };
 }
-function prompt1(title, value, done, hint) {
-  const d = dialog(`<h2>${esc(title)}</h2><input autocomplete="off"><p class="dim small">${esc(hint || "")}</p><div class="bt"><button>OK</button><button type="button" data-x>Cancel</button></div>`), i = d.$("input");
-  i.value = value ?? ""; d.f.onsubmit = e => { e.preventDefault(); d.close(); done(i.value.trim()); }; i.focus(); i.select();
+// suggest(text) -> [[html, value]...]: matches to click, shown while typing.
+function prompt1(title, value, done, hint, suggest) {
+  const d = dialog(`<h2>${esc(title)}</h2><input autocomplete="off"><p class="dim small">${esc(hint || "")}</p><div class="sugg"></div><div class="bt"><button>OK</button><button type="button" data-x>Cancel</button></div>`), i = d.$("input");
+  i.value = value ?? ""; d.f.onsubmit = e => { e.preventDefault(); d.close(); done(i.value.trim()); };
+  if (suggest) { const box = d.$(".sugg"); i.oninput = () => { box.innerHTML = suggest(i.value).map(([h, v]) => `<button type="button" data-v="${esc(v)}">${h}</button>`).join(""); }; box.onclick = e => { const b = e.target.closest("[data-v]"); if (b) { d.close(); done(b.dataset.v); } }; } i.focus(); i.select();
 }
 function textDialog(title, hint, text, action, fn) {
   const d = dialog(`<h2>${esc(title)}</h2><p>${hint}</p><textarea spellcheck="false"></textarea><div class="bt"><button class="go">${esc(action)}</button><button type="button" data-x>Close</button></div>`, true), t = d.$("textarea");
@@ -980,7 +993,7 @@ function spellSub(b, n, done) {
   const it = id => B1(`${spellImg(id, "ic")} ${esc(spellName(id))}`, () => done(n, id));
   const own = [...new Set([...eventsOf(b, n).map(e => e.spell || 0), ...picked(b, n)])].filter(Boolean), rest = classSpells(n).filter(s => !own.includes(s[0])), more = s => s[2] === "util" || s[2] === "self";
   return [...own.map(it), own.length > 0 && "-", ...rest.filter(s => !more(s)).map(s => it(s[0])), rest.some(more) && SUB("Utility and own defense", () => rest.filter(more).map(s => it(s[0]))), "-",
-    B1("Other spell, by ID", () => prompt1("Spell ID", "", v => +v > 0 && done(n, +v), "The number in the spell's Wowhead address.")), B1("Text only", () => prompt1("Reminder text", "", v => v && done(n, null, v)))];
+    B1("Other spell", () => spellPick("Spell ID or name", id => done(n, id))), B1("Text only", () => prompt1("Reminder text", "", v => v && done(n, null, v)))];
 }
 const cooldownSub = (b, done) => b.roster.length ? sorted(b.roster).map(n => SUB(cname(n), () => spellSub(b, n, done))) : [{ title: "Put players on this boss first" }];
 // "Remind only me": one's own characters and their spells.
@@ -1016,7 +1029,7 @@ function strays(b, n) {
 // A player's spells. Lit ones have a line on the timeline.
 function spellWindow(name, b0 = B()) {
   const B = () => b0.personal ? ownB(b0.of) : b0;
-  const d = dialog(`<h2>${cname(name)} on ${esc(B().name)}${b0.personal ? ", only for you" : ""}</h2><p class="dim small" data-h></p><div class="sw"></div><div class="bt"><button type="button" data-t>Text reminders</button><button type="button" data-o style="margin-right:auto">Other spell, by ID</button><button type="button" data-x>Close</button></div>`, true);
+  const d = dialog(`<h2>${cname(name)} on ${esc(B().name)}${b0.personal ? ", only for you" : ""}</h2><p class="dim small" data-h></p><div class="sw"></div><div class="bt"><button type="button" data-t>Text reminders</button><button type="button" data-o style="margin-right:auto">Other spell</button><button type="button" data-x>Close</button></div>`, true);
   const hint = t => { d.$("[data-h]").textContent = t; }, HINT = "Click a spell to give it a line on this boss's timeline.";
   const pick = id => {
     const on = picked(B(), name).includes(id); if (!on && eventsOf(B(), name).some(e => (e.spell || 0) === id)) return hint("Already planned on this boss, so its line shows until you delete those.");
@@ -1025,12 +1038,12 @@ function spellWindow(name, b0 = B()) {
   const draw = () => {
     const n = {}, on = picked(B(), name); for (const e of eventsOf(B(), name)) n[e.spell || 0] = (n[e.spell || 0] || 0) + 1;
     const all = classSpells(name), ids = new Set(all.map(s => s[0])), other = [...new Set([...Object.keys(n).map(Number), ...on])].filter(i => i && !ids.has(i));
-    hint(all.length ? HINT : "Set this character's class on the Players tab to see its spells. You can always add one by ID.");
+    hint(all.length ? HINT : "Set this character's class on the Players tab to see its spells. You can always add one by ID or name.");
     const row = (t, l) => l.length ? `<span>${t}</span><div>${l.map(i => `<button type="button" class="${n[i] || on.includes(i) ? "y" : ""}" data-id="${i}" title="${esc(spellName(i))}${cdOf[i] ? `, cooldown ${time(cdOf[i])}` : ""}${n[i] ? `, ${n[i]} planned on this boss` : ""}" aria-pressed="${!!(n[i] || on.includes(i))}">${spellImg(i)}${n[i] ? `<b>${n[i]}</b>` : ""}</button>`).join("")}</div>` : "";
     d.$(".sw").innerHTML = KINDS.map(([k, t]) => row(t, all.filter(s => s[2] === k).map(s => s[0]))).join("") + row("Other", other); d.$("[data-t]").className = n[0] || on.includes(0) ? "on" : "";
   };
   d.f.onsubmit = e => e.preventDefault(); d.f.onclick = e => { const s = e.target.closest("[data-id]"); if (s) pick(+s.dataset.id); };
-  d.$("[data-t]").onclick = () => pick(0); d.$("[data-o]").onclick = () => prompt1("Spell ID", "", async v => { const id = Math.floor(+v); if (!(id > 0) || picked(B(), name).includes(id)) return; if (!known[id] && !listed[id]) await ask(id); pick(id); }, "The number in the spell's Wowhead address.");
+  d.$("[data-t]").onclick = () => pick(0); d.$("[data-o]").onclick = () => spellPick("Spell ID or name", id => { if (!picked(B(), name).includes(id)) pick(id); });
   draw();
 }
 const SOUNDS = "01,02,03,04,05,06,07,08,09,10,5seconds321,Adds,Beam,Blue,Bomb,Boss,Boss Buffed,Break,Charge,Clear,Collect,Debuff,Dispel,Done,DropPool,DropStar,East,Feather,Fire,Fixate,Frost,Fung,Gate,Go Light,Green,HealAbsorb,Hide,Interrupt,Large,Left,Light,Linked,Macro,MindControl,Moon,Move,Next,No Star,North,Obelisk,Orange,Orb,Pillar,Purple,Ranged,Red,Right,Root,Rune,RunOut,Safe,Shroom,Skull,Small,Soak,Solo,South,Spread,Stack,Suck,Targeted,Taunt,Void,West,Yellow".split(",");
@@ -1045,7 +1058,7 @@ function cooldownOptions(b, e, name, s) {
   const d = dialog(`<h2>${s ? `${spellImg(e.links[0].spell, "ic")} ${esc(s.title + (e.label ? ": " + e.label : ""))}` : `${e.spell ? spellImg(e.spell, "ic") : ""} ${esc(e.text || spellName(e.spell) || "Reminder")}, ${cname(name)}`}</h2><p class="dim small" data-h>Empty means the usual: the spell's own ${s ? "icon" : "name and cooldown"}, and each raider's own settings.</p><div class="op">
 ${s ? `<b>Casts</b><div class="lk">${e.links.map(k => esc(linkText(k, timeline(b)))).join("<br>")}</div>` : `<b>Cooldown</b><div><i>Fight time</i>${inp("at", was, "58px")}<i>Cooldown</i>${inp("cd", cdLen(e.spell, e) ? time(cdLen(e.spell, e)) : "", "58px")}<i>Lasts</i>${inp("len", e.len ? time(e.len) : "", "58px")}<i>Charges</i>${inp("ch", e.ch || 1, "40px")}</div>`}
 <b>Text</b><div>${inp("text", s ? reminderText(s, e) : e.text, "min(230px,100%)")}<i>Show spell ID</i>${inp("sid", e.sid, "90px")}</div>
-<b>Looks like</b><div>${pickOne("display", F("DisplayType"), [["", "Their setting"], ["Icon", "Icon"], ["Text", "Text"], ["Bar", "Bar"], ["Circle", "Circle"]])}</div>
+<b>Looks like</b><div>${pickOne("display", F("DisplayType"), [["", "Their setting"], ["Icon", "Icon"], ["Text", "Text"], ["Bar", "Bar"], ["Circle", "Circle"]])}${s ? "" : `<span title="Nothing shows; it only reads out its words or plays its sound. Northern Sky needs a text to take a reminder at all, so the note gets your words (or a dot) as an invisible text.">${tick("hide", "Hidden", e.hide)}</span>`}</div>
 <b>Read out</b><div>${pickOne("tts", own ? "own" : tts, [["", "Their setting"], ["false", "No"], ["true", "The text"], ["own", "These words:"]])}${inp("say", own ? tts : "", "150px")}</div>
 <b>Timing</b><div><i>Shows for</i>${inp("dur", s ? e.lead || 8 : F("dur"), "44px")}<i>sec, read out</i>${inp("timer", F("TTSTimer"), "44px")}<i>sec before, count down from</i>${inp("count", F("countdown"), "44px")}</div>
 <b>Color</b><div>${[...TINTS, ...(F("colors") && !TINTS.includes(F("colors")) ? [F("colors")] : [])].map(c => `<label class="tint"><input type="radio" name="color" value="${esc(c)}"${c === F("colors") ? " checked" : ""}><span style="background:${c ? `rgb(${c.split(/\s+/).slice(0, 3).map(v => Math.round((+v || 0) * 255)).join()})` : "#1a1a1f"}" title="${c ? "" : "No color"}">${c ? "" : "-"}</span></label>`).join("")}</div>
@@ -1062,7 +1075,8 @@ ${s ? `<b>Casts</b><div class="lk">${e.links.map(k => esc(linkText(k, timeline(b
     if (!here(b) || !(s ? b.sections.includes(s) && s.lines.includes(e) : b.events.includes(e))) return bad(`This ${s ? "row" : "cooldown"} changed in the meantime. Close this and open it again.`);
     const tts = T1("say") && !T1("tts") ? "own" : T1("tts"); // words typed are meant to be read out
     const text = T1("text"); if (!s && !text && !e.spell && !(tts === "own" && T1("say")) && !T1("sound")) return bad("A reminder without a spell needs a text, words to read out or a sound.");
-    const cd = sec("cd"), ch = clamp(Math.floor(+T1("ch") || 1), 1, 10), sid = Math.floor(+T1("sid")) || 0, glow = [...v.getAll("glow"), ...strangers], num = k => { const t = sec(k); return t ? String(+t.toFixed(2)) : ""; }, set = (o, k, x) => { if (x) o[k] = x; else delete o[k]; };
+    let sid = Math.floor(+T1("sid")) || 0; if (!sid && T1("sid")) { sid = findSpells(T1("sid"), 1)[0]?.id; if (!sid) return bad(`No spell found for "${esc(T1("sid"))}". Use its ID or part of its name.`); }
+    const cd = sec("cd"), ch = clamp(Math.floor(+T1("ch") || 1), 1, 10), glow = [...v.getAll("glow"), ...strangers], num = k => { const t = sec(k); return t ? String(+t.toFixed(2)) : ""; }, set = (o, k, x) => { if (x) o[k] = x; else delete o[k]; };
     const fields = { DisplayType: T1("display"), TTS: tts === "own" ? T1("say") || "true" : tts, countdown: sec("count") ? String(Math.max(1, Math.floor(sec("count")))) : "", dur: !s && T1("dur") !== "" && parseTime(T1("dur")) === 0 ? "0" : num("dur"), TTSTimer: num("timer"), colors: T1("color"), sound: T1("sound"), glowunit: glow.join(" ") };
     if (s) {
       const same = v.has("same"), dur = sec("dur"); d.close();
@@ -1074,7 +1088,7 @@ ${s ? `<b>Casts</b><div class="lk">${e.links.map(k => esc(linkText(k, timeline(b
     const apply = x => { set(x, "cd", cd !== cdOf[x.spell] && cd); set(x, "len", sec("len")); set(x, "ch", ch > 1 && ch); set(x, "sid", sid > 0 && sid !== x.spell && sid); let f = x.x; for (const k in fields) f = setField(f, k, fields[k]); set(x, "x", f); };
     const tl = timeline(b), at = parseTime(T1("at")), job = v.has("job"), allJobs = v.has("allJobs"), same1 = v.has("same") && e.spell; d.close();
     change(() => {
-      const x = ownEvent(b, e, name); set(x, "text", text); set(x, "job", job); if (at != null && time(at) !== was) moveEvent(x, tl, at); apply(x);
+      const x = ownEvent(b, e, name); set(x, "text", text); set(x, "job", job); set(x, "hide", v.has("hide")); if (at != null && time(at) !== was) moveEvent(x, tl, at); apply(x);
       for (let o of eventsOf(b, name)) if (o !== x && (allJobs || same1 && o.spell === same1)) { o = ownEvent(b, o, name); if (allJobs) set(o, "job", job); if (same1 && o.spell === same1) apply(o); }
     }, [b]);
   };
@@ -1261,8 +1275,8 @@ function buildNote(b, g = G()) {
   }
   for (const r of [...by.values()].sort((x, y) => x.ph - y.ph || x.t - y.t || (x.text < y.text ? -1 : x.text > y.text ? 1 : 0)))
     out.push(`time:${num2(Math.max(1, r.t))};ph:${num2(r.ph)};tag:${[...r.names].join(" ")};text:${plain(r.text)};${r.spell > 0 ? `spellid:${r.spell};` : ""}dur:${Math.floor(r.lead)};${r.x ? r.x + ";" : ""}`);
-  for (const e of [...b.events].sort((x, y) => x.ph - y.ph || x.t - y.t)) if (!e.off && e.names.length && remindable(e))
-    out.push(`time:${num2(e.t)};ph:${num2(e.ph)};tag:${bare(e)};${e.text ? `text:${plain(e.text)};` : ""}${e.spell ? `spellid:${e.sid || e.spell};` : ""}${e.x ? e.x + ";" : ""}`);
+  for (const e of [...b.events].sort((x, y) => x.ph - y.ph || x.t - y.t)) if (!e.off && e.names.length && remindable(e)) {
+    const [nt, nx] = noteParts(e); out.push(`time:${num2(e.t)};ph:${num2(e.ph)};tag:${bare(e)};${nt ? `text:${plain(nt)};` : ""}${e.spell ? `spellid:${e.sid || e.spell};` : ""}${nx ? nx + ";" : ""}`); }
   if (b.extra) out.push(b.extra);
   return out.join("\n") + "\n";
 }
@@ -1415,7 +1429,7 @@ const ACT = {
   copy: () => exportDialog(), paste: () => importDialog(),
   discard() { const d = dialog(`<h2>Discard your changes?</h2><p>The page goes back to the last saved version.</p><div class="bt"><button class="go">Discard</button><button type="button" data-x>Cancel</button></div>`); d.f.onsubmit = e => { e.preventDefault(); d.close(); mem.set("draft", null); dirty = false; undo = []; plan = tidy(copy(window.GNA_PLAN || null)); refresh.at = 0; render(); refresh(); }; },
   dclose: closeDiagram, dmark: d => addObject(toolObject(d)), dicon: d => addObject(toolObject(d)), dnpc: (d, el) => addObject(toolObject({ ...d, title: el.title })), dadd: d => addObject(toolObject(d)),
-  dtext: () => prompt1("Text", "", v => v && addObject({ k: "text", text: v, s: 46 })), dspell: () => prompt1("Spell ID", "", v => +v && addObject({ k: "icon", n: +v, s: 60 }), "The number in the spell's Wowhead address."),
+  dtext: () => prompt1("Text", "", v => v && addObject({ k: "text", text: v, s: 46 })), dspell: () => spellPick("Spell ID or name", id => addObject({ k: "icon", n: id, s: 60 })),
   dplayer(d, el) { const like = diaNow().p.objs.filter(o => o.k === "player").at(-1) || {}; menu(...under(el), assignSub(diaNow().b, n => addObject({ k: "player", text: n, s: like.s || 44, ...(like.show ? { show: like.show } : {}), ...(like.f ? { f: like.f } : {}) }))); },
   drow(d, el) { const { b } = diaNow(), ss = b.sections.filter(s => s.lines?.length); menu(...under(el), ss.length ? ss.map(s => SUB(esc((s.phase ? s.phase + ": " : "") + s.title), () => [s.lines.length > 1 && B1("All rows", () => diaChange(p => { s.lines.forEach((l, i) => p.objs.push({ k: "row", x: 120 + Math.floor(i / 10) * 180, y: 50 + i % 10 * Math.min(55, (p.h - 60) / 10), s: 32, sec: s.id, line: l.id })); chooseMany([p.objs.length - 1]); })), ...s.lines.map((l, i) => B1(`${esc(l.label || "Row " + (i + 1))} <span class="dim">${esc(l.names.slice(0, 3).map(nm).join(", "))}</span>`, () => addObject({ k: "row", s: 36, sec: s.id, line: l.id })))])) : [{ title: "This boss has no assignment rows yet" }]); },
   dbg: (d, el) => menu(...under(el), backgroundSub()), dmove() { dia.moveBg = !dia.moveBg; drawDiagram(); },
