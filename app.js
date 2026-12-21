@@ -10,7 +10,7 @@ const GRID = 24, GAP = 8, ROWH = 22;
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
 const copy = v => JSON.parse(JSON.stringify(v));
-const VERSION = "2.8.6"; // the addon version this page matches
+const VERSION = "2.8.7"; // the addon version this page matches
 const now = () => Math.floor(Date.now() / 1000);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const mem = {
@@ -628,10 +628,10 @@ function swapDialog(out) {
 // The bar along the top: the name, the version and every button.
 function bar(buttons) {
   let el = $("#bar"); if (!el) { el = document.createElement("div"); el.id = "bar"; $("#app").prepend(el); }
-  el.innerHTML = `<b class="brand">GN Assignments <span class="dim">${VERSION}</span></b><div class="btns">${buttons}</div>`;
+  el.innerHTML = `<b class="brand">GN Assignments <span class="dim">${VERSION}</span></b><div class="btns">${buttons}<button data-a="theme" title="Switches between the classic slate colors and the GN logo's indigo and violet. Only in this browser.">${mem.get("theme") === "gn" ? "Classic colors" : "GN colors"}</button></div>`;
 }
 function render() {
-  tip();
+  tip(); document.body.classList.toggle("gn", mem.get("theme") === "gn");
   document.body.classList.toggle("arr", edit); document.body.classList.toggle("ed", edit || canSave());
   if (!plan) {
     bar(`<button data-a="paste">Import</button>`); $("#side").innerHTML = $("#head").innerHTML = ""; $("#foot").innerHTML = `<span id="status"></span>`;
@@ -1373,7 +1373,7 @@ async function refresh() {
 const secOf = el => find(B(), el.closest("[data-s]")?.dataset.s, el.closest("[data-l]")?.dataset.l);
 const under = el => { const r = el.getBoundingClientRect(); return [r.left, r.bottom]; };
 const ACT = {
-  none() {}, tab(d) { tab = d.tab; render(); }, edit() { edit = !edit; render(); }, undo: takeBack, save: () => save(), zoom: d => zoom(+d.by),
+  none() {}, theme() { mem.set("theme", mem.get("theme") === "gn" ? null : "gn"); render(); }, tab(d) { tab = d.tab; render(); }, edit() { edit = !edit; render(); }, undo: takeBack, save: () => save(), zoom: d => zoom(+d.by),
   boss(d) { enc = +d.enc; render(); }, fold(d) { folded[d.k] ? delete folded[d.k] : folded[d.k] = 1; mem.set("folded", folded); render(); },
   peek(d, el) { const k = openKey(secOf(el).s); opened.has(k) ? opened.delete(k) : opened.add(k); render(); },
   season(d) { const to = season() + +d.by; if (!SEASONS[to - 1]) return; const bs = seasonBosses(to, G(), true); if (!bs.length) return; ACT.last = { ...ACT.last, [season()]: enc }; enc = (B(ACT.last[to] || 0) || bs[0]).enc; render(); },
