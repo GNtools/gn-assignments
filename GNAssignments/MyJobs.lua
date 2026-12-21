@@ -9,7 +9,7 @@ local fight -- the pull that is running: { enc, start }
 BINDING_NAME_GNASSIGNMENTS_MYJOBS = "Show or hide My jobs"
 local BINDING = "GNASSIGNMENTS_MYJOBS"
 
-local DEFAULT = { show = "note", secs = 20, scale = 0.75, alpha = 0.7, phase = false, picScale = 1, picAlpha = 0.65, picMine = false, pops = true, spots = true }
+local DEFAULT = { show = "note", secs = 20, scale = 0.75, alpha = 0.7, phase = false, picScale = 1, picAlpha = 0.65, pops = true, spots = true }
 local placing -- the windows can be dragged to their place while this is on
 local MODES = {
     { "note", "When the raid leader sends the note" },
@@ -332,7 +332,8 @@ function drawPicture()
     picture.canvas:SetSize(WIDTH * z, height * z)
     picture.canvas:ClearAllPoints()
     picture.canvas:SetPoint("TOPLEFT", (view and view.x or 0) * WIDTH, -(view and view.y or 0) * height)
-    picture.canvas.mine = get("picMine")
+    -- A pop-up can show only each player's own name; one opened by hand shows everyone's.
+    picture.canvas.mine = picture.popped and picture.popMine or false
     ns.DrawDiagram(picture.canvas, boss, section, WIDTH * z / 1000)
     picture.scaled = get("picScale")
     dress(picture, "picPlace", get("picScale"), get("picAlpha"), 713, 0)
@@ -360,7 +361,7 @@ end
 -- The same button again closes it.
 function ns.ShowPicture(boss, section)
     makePicture()
-    picture.popped = nil
+    picture.popped, picture.popMine = nil, nil
     local old = picture.ref
     picture.ref = { group = ns.GroupOf(boss), enc = boss.enc, id = section.id }
     if picture:IsShown() and old and old.group == picture.ref.group and old.enc == boss.enc and old.id == section.id then picture:Hide() return end
@@ -369,11 +370,11 @@ function ns.ShowPicture(boss, section)
 end
 
 -- A diagram that pops up in the fight for a while. One opened by hand stays.
-local function popPicture(boss, section, secs)
+local function popPicture(boss, section, secs, mine)
     makePicture()
     picture.ref = { group = ns.GroupOf(boss), enc = boss.enc, id = section.id }
     local untilAt = GetTime() + secs
-    picture.popped = untilAt
+    picture.popped, picture.popMine = untilAt, mine == true
     picture:Show()
     drawPicture()
     C_Timer.After(secs, function()
@@ -385,8 +386,8 @@ local function popPicture(boss, section, secs)
 end
 
 -- For Play on the Timeline tab: the same pop-up, if pop-ups are on.
-function ns.PopPicture(boss, section, secs)
-    if get("pops") and secs > 0 then popPicture(boss, section, secs) end
+function ns.PopPicture(boss, section, secs, mine)
+    if get("pops") and secs > 0 then popPicture(boss, section, secs, mine) end
 end
 function ns.HidePopped()
     if picture and picture.popped then
@@ -611,9 +612,6 @@ local function buildOptions()
         for _, section in ipairs(boss and boss.sections or {}) do if section.pic then return ns.ShowPicture(boss, section) end end
     end
     for _, s in ipairs({ slider("Size", "picScale", 0.4, 2, 0.05, percent), slider("Opacity", "picAlpha", 0.1, 1, 0.05, percent) }) do s.before = sample end
-    o.everyone = button("Everyone", 164, 14, function() sample() put("picMine", false) end)
-    o.mine = button("Only me", 164, 182, function() sample() put("picMine", true) end)
-    y = y + 28
     o.pops = button("Pop up diagrams during the fight", 332, 14, function() put("pops", not get("pops")) end)
     ns.Tooltip(o.pops, "Pop-ups", "Diagrams the plan sets to pop up before a boss spell or at a time. Right-click a diagram's title > Pop up in the fight.")
     y = y + 28
@@ -633,12 +631,10 @@ local function buildOptions()
         o.secs:SetAlpha(get("show") == "start" and 1 or 0.4)
         for _, s in ipairs(o.sliders) do s:Set(get(s.key)) end
         o.phase:SetOn(get("phase"))
-        o.everyone:SetOn(not get("picMine"))
         o.pops:SetOn(get("pops"))
         o.spots:SetOn(get("spots"))
         o.place:SetOn(placing == true)
         o.place:SetText(placing and "Placing: drag them, then click here or the anchor" or "Place the windows")
-        o.mine:SetOn(get("picMine"))
         o.key:SetText(o.listening and "|cff40ff60Press a key, Escape to cancel|r" or "Key to show or hide it: " .. (GetBindingKey(BINDING) or "none"))
         o.key:SetOn(o.listening and true or false)
         -- Only takes the keyboard while it waits for a key.
@@ -661,20 +657,23 @@ end
 ---------------------------------------------------------------------------
 
 -- The moments a diagram pops up: phase, seconds into that phase, how long.
-function ns.PopTimes(boss)
+-- forMe: only the ones for this player (a pop-up can be for the players in a box).
+function ns.PopTimes(boss, forMe)
     local out, tl = {}, ns.GetTimeline(boss)
     for _, section in ipairs(boss.sections) do
         for _, pop in ipairs(section.pic and section.pops or {}) do
-            if pop.spell then
-                for _, a in ipairs(tl.abilities) do
-                    if a.spell == pop.spell and a.ph == pop.ph then
-                        for i, t in ipairs(a.times) do
-                            if pop.n == 0 or pop.n == i then out[#out + 1] = { section = section, ph = a.ph, at = t - pop.lead, dur = pop.dur } end
+            if not forMe or ns.PopForMe(boss, pop) and not ns.PopHidden(boss, section, pop) then
+                if pop.spell then
+                    for _, a in ipairs(tl.abilities) do
+                        if a.spell == pop.spell and a.ph == pop.ph then
+                            for i, t in ipairs(a.times) do
+                                if pop.n == 0 or pop.n == i then out[#out + 1] = { section = section, pop = pop, ph = a.ph, at = t - pop.lead, dur = pop.dur, cast = t } end
+                            end
                         end
                     end
+                else
+                    out[#out + 1] = { section = section, pop = pop, ph = pop.ph, at = pop.t - pop.lead, dur = pop.dur }
                 end
-            else
-                out[#out + 1] = { section = section, ph = pop.ph, at = pop.t - pop.lead, dur = pop.dur }
             end
         end
     end
@@ -698,7 +697,7 @@ function ns.PopTick(elapsed)
         if not p.done and start and now >= start + p.at then
             p.done = true
             local left = start + p.at + p.dur - now
-            if left > 0.5 then popPicture(fight.boss, p.section, left) end
+            if left > 0.5 then popPicture(fight.boss, p.section, left, p.pop.mine) end
         end
     end
 end
@@ -710,7 +709,7 @@ function ns.PullStarted(enc)
     local boss = fightBoss(enc)
     if boss and get("pops") then
         local tl
-        fight.pops, tl = ns.PopTimes(boss)
+        fight.pops, tl = ns.PopTimes(boss, true)
         fight.boss = boss
         fight.phaseStart = { [tl.phases[1] and tl.phases[1].ph or 1] = fight.start }
     end

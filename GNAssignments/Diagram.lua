@@ -1087,42 +1087,85 @@ function ns.RefreshDiagram()
 end
 
 -- When a diagram pops up in a fight.
-local LEADS, SHOWS = { 0, 2, 3, 5, 8, 10 }, { 5, 8, 10, 15, 20, 30 }
+local LEADS, SHOWS = { 0, 2, 3, 5, 8, 10, 15, 20, 30 }, { 5, 8, 10, 15, 20, 30, 45, 60 }
 ns.DIAGRAM_ICON = "Interface\\Icons\\INV_Misc_Map_01"
 function ns.PopText(pop, tl)
     local length = ("shows %ds"):format(pop.dur)
     if pop.spell then
         local name = ns.SpellName(pop.spell) or ("Spell " .. pop.spell)
         return ("%s %s (%s), %s, %s"):format(ns.IconText(pop.spell, 14), name, pop.n > 0 and ("cast %d"):format(pop.n) or "every cast",
-            pop.lead > 0 and ("%ds before"):format(pop.lead) or "on the cast", length)
+            pop.lead > 0 and ("%ds before"):format(pop.lead) or pop.lead < 0 and ("%ds after"):format(-pop.lead) or "on the cast", length)
     end
     local phase = tl and #tl.phases > 1 and ns.PhaseName(pop.ph) .. " " or ""
     return ("At %s%s, %s"):format(phase, ns.TimeText(pop.t), length)
 end
+-- What one pop-up does: when, how long, who sees it, whose names.
+function ns.PopItemMenu(item, boss, section, pop)
+    local function change(fn) ns.Change({ boss }, fn) end
+    -- Only on this screen, for anyone.
+    item:CreateCheckbox("Hide on my screen", function() return ns.PopHidden(boss, section, pop) end, function()
+        local db = GNAssignmentsDB
+        local key = ns.PopKey(boss, section, pop)
+        db.hidePop = db.hidePop or {}
+        db.hidePop[key] = not db.hidePop[key] or nil
+        if not next(db.hidePop) then db.hidePop = nil end
+        ns.Refresh()
+    end)
+    if not ns.Editing() then return end
+    item:CreateDivider()
+    local function other(title, hint, lo, hi, set)
+        return function()
+            ns.Prompt(title, "", function(v)
+                v = tonumber(v)
+                if v then change(function() set(math.max(lo, math.min(hi, math.floor(v + 0.5)))) end) end
+            end, hint)
+        end
+    end
+    local lead = item:CreateButton(pop.spell and "Seconds before the cast" or "Seconds early")
+    for _, s in ipairs(LEADS) do lead:CreateRadio(s == 0 and "None" or s .. " sec", function(v) return pop.lead == v end, function(v) change(function() pop.lead = v end) end, s) end
+    lead:CreateButton("Other...", other("Seconds before", pop.spell and "Up to 60. A minus number is after the cast." or "Up to 60.", pop.spell and -60 or 0, 60, function(v) pop.lead = v end))
+    local shows = item:CreateButton("Stays up for")
+    for _, s in ipairs(SHOWS) do shows:CreateRadio(s .. " sec", function(v) return pop.dur == v end, function(v) change(function() pop.dur = v end) end, s) end
+    shows:CreateButton("Other...", other("Stays up for", "Seconds, 1 to 120.", 1, 120, function(v) pop.dur = v end))
+    local who = item:CreateButton("Who sees it")
+    who:CreateRadio("Everyone", function() return pop.box == nil end, function() change(function() pop.box = nil end) end, 0)
+    for _, s in ipairs(boss.sections) do
+        if s.lines and not s.pic then
+            who:CreateRadio("Players in " .. (s.title ~= "" and s.title or "a box"), function(v) return pop.box == v end, function(v) change(function() pop.box = v end) end, s.id)
+        end
+    end
+    local names = item:CreateButton("Names on the picture")
+    names:CreateRadio("Everyone's", function() return not pop.mine end, function() change(function() pop.mine = nil end) end, 1)
+    names:CreateRadio("Only each player's own", function() return pop.mine == true end, function() change(function() pop.mine = true end) end, 2)
+    item:CreateDivider()
+    -- The diagram stays; it only stops popping up here.
+    item:CreateButton("|cffff6060Remove from the timeline|r", function()
+        change(function()
+            local i = ns.IndexOf(section.pops or {}, pop)
+            if i then table.remove(section.pops, i) end
+            if section.pops and #section.pops == 0 then section.pops = nil end
+        end)
+    end)
+end
+
+-- Adds a pop-up, at most 8 a diagram.
+function ns.AddPop(boss, section, pop)
+    if section.pops and #section.pops >= 8 then return ns.Print("A diagram can pop up at 8 moments at most.") end
+    ns.Change({ boss }, function()
+        section.pops = section.pops or {}
+        local id = 0
+        for _, p in ipairs(section.pops) do id = math.max(id, p.id or 0) end
+        pop.id = id + 1
+        table.insert(section.pops, pop)
+    end)
+end
+
 function ns.PopMenu(root, boss, section)
     local tl = ns.GetTimeline(boss)
     local sub = root:CreateButton("Pop up in the fight")
     local function change(fn) ns.Change({ boss }, fn) end
-    local function add(pop)
-        if section.pops and #section.pops >= 8 then return ns.Print("A diagram can pop up at 8 moments at most.") end
-        change(function()
-            section.pops = section.pops or {}
-            table.insert(section.pops, pop)
-        end)
-    end
-    for i, pop in ipairs(section.pops or {}) do
-        local item = sub:CreateButton(ns.PopText(pop, tl))
-        local shows = item:CreateButton("Shows for")
-        for _, s in ipairs(SHOWS) do shows:CreateRadio(s .. " sec", function(v) return pop.dur == v end, function(v) change(function() pop.dur = v end) end, s) end
-        local lead = item:CreateButton(pop.spell and "Seconds before the cast" or "Seconds early")
-        for _, s in ipairs(LEADS) do lead:CreateRadio(s == 0 and "None" or s .. " sec", function(v) return pop.lead == v end, function(v) change(function() pop.lead = v end) end, s) end
-        item:CreateButton("|cffff6060Remove|r", function()
-            change(function()
-                table.remove(section.pops, i)
-                if #section.pops == 0 then section.pops = nil end
-            end)
-        end)
-    end
+    local function add(pop) ns.AddPop(boss, section, pop) end
+    for _, pop in ipairs(section.pops or {}) do ns.PopItemMenu(sub:CreateButton(ns.PopText(pop, tl)), boss, section, pop) end
     if section.pops then sub:CreateDivider() end
     sub:CreateButton("At a fight time", function()
         ns.Prompt("Fight time", "", function(v)

@@ -159,6 +159,16 @@ local function castMenu(boss, ability, n)
             end
         end
         cooldownMenu(root:CreateButton("Add a cooldown here"), boss, function(name, spell, text) addHere(boss, name, spell, text) end)
+        local diagrams = {}
+        for _, section in ipairs(boss.sections) do if section.pic then diagrams[#diagrams + 1] = section end end
+        if #diagrams > 0 then
+            local pop = root:CreateButton("Pop up a diagram before it")
+            for _, section in ipairs(diagrams) do
+                local d = pop:CreateButton(section.title ~= "" and section.title or "Diagram")
+                d:CreateButton("Before this cast", function() ns.AddPop(boss, section, { spell = ability.spell, ph = ability.ph, n = n, t = 0, lead = 3, dur = 8 }) end)
+                if #ability.times > 1 then d:CreateButton("Before every cast", function() ns.AddPop(boss, section, { spell = ability.spell, ph = ability.ph, n = 0, t = 0, lead = 3, dur = 8 }) end) end
+            end
+        end
         forMe(root:CreateButton("Remind only me"))
         if ability.custom then
             root:CreateDivider()
@@ -579,7 +589,7 @@ local function signature(boss, tl)
     local shared, own = ns.PlayNotes(GNAssignmentsDB.group, boss)
     local out = { shared, own }
     for _, p in ipairs(tl.stops) do out[#out + 1] = p.ph .. "@" .. p.at end
-    for _, p in ipairs(ns.PopTimes and ns.PopTimes(boss) or {}) do out[#out + 1] = ("pop %s %d %s %s"):format(p.section.id, p.ph, p.at, p.dur) end
+    for _, p in ipairs(ns.PopTimes and ns.PopTimes(boss, true) or {}) do out[#out + 1] = ("pop %s %d %s %s %s"):format(p.section.id, p.ph, p.at, p.dur, tostring(p.pop.mine)) end
     return table.concat(out, "\n")
 end
 
@@ -600,7 +610,7 @@ local function schedule(boss, from)
         end
     end
     -- Diagrams pop up as they would in the fight.
-    for _, p in ipairs(ns.PopTimes and ns.PopTimes(boss) or {}) do
+    for _, p in ipairs(ns.PopTimes and ns.PopTimes(boss, true) or {}) do
         local at, over = ns.FightTime(tl, p.ph, math.max(0, p.at))
         if not over and at + p.dur > from and (at >= from or p.ph == current) then
             steps[#steps + 1] = { at = math.max(from, at), order = 1e6, pop = p, ends = at + p.dur }
@@ -617,7 +627,7 @@ end
 local function step(s)
     local NSI = _G.NorthernSkyRaidTools
     if s.pop then
-        if ns.PopPicture then ns.PopPicture(play.boss, s.pop.section, s.ends - play.at) end
+        if ns.PopPicture then ns.PopPicture(play.boss, s.pop.section, s.ends - play.at, s.pop.pop.mine) end
         return
     end
     if not play.list then return end
@@ -815,7 +825,27 @@ local function icon(spell, t, y, info)
         b:SetScript("OnLeave", GameTooltip_Hide)
         b:RegisterForDrag("LeftButton")
         b:SetScript("OnDragStart", function(self)
-            if not ns.Arranging() or not self.info.event then return end
+            if not ns.Arranging() then return end
+            -- A diagram's pop-up: only sideways, nothing else to show.
+            local P = self.info.pop
+            if P then
+                local was = ns.FightTime(page.shown.tl, P.ph, math.max(0, P.at))
+                local grab = ns.CursorIn(page.lane) / page.pps - was
+                self.dragged = true
+                GameTooltip:Hide()
+                self:SetFrameLevel(page.lower.lane:GetFrameLevel() + 8)
+                drag = { pop = P, time = was, was = was }
+                self:SetScript("OnUpdate", function()
+                    if not drag then return end
+                    local time = math.max(0, math.floor(ns.CursorIn(page.lane) / page.pps - grab + 0.5))
+                    if time == drag.last then return end
+                    drag.time, drag.last = time, time
+                    self:ClearAllPoints()
+                    self:SetPoint("TOPLEFT", time * page.pps - 9, -self.y)
+                end)
+                return
+            end
+            if not self.info.event then return end
             local event, name = self.info.event, self.info.name
             local was = ns.FightTime(page.shown.tl, event.ph, event.t)
             local grab = ns.CursorIn(page.lane) / page.pps - was
@@ -847,6 +877,22 @@ local function icon(spell, t, y, info)
             drag = nil
             page.ghost:Hide()
             ns.HideZoom()
+            if d and d.pop then
+                if not d.last or d.time == d.was then return ns.Refresh() end
+                local P = d.pop
+                if ns.GetBoss() ~= P.boss or not ns.IndexOf(P.section.pops or {}, P.pop) then return ns.Refresh() end
+                local tl = ns.GetTimeline(P.boss)
+                change(P.boss, function()
+                    if P.pop.spell then
+                        -- Before a boss spell: the same distance from every cast it is on.
+                        P.pop.lead = math.max(-60, math.min(60, math.floor(ns.FightTime(tl, P.ph, P.cast) - d.time + 0.5)))
+                    else
+                        P.pop.ph, P.pop.t = ns.PhaseAt(tl, d.time)
+                        P.pop.lead = 0
+                    end
+                end)
+                return
+            end
             local boss = d and d.boss
             if not d or ns.GetBoss() ~= (boss.of or boss) or not ns.IndexOf(boss.events, d.event) then return end
             if not d.last or d.copy and d.time == d.was then return ns.Refresh() end
@@ -1221,9 +1267,18 @@ function ns.DrawTimelinePage(boss)
             if not over then
                 bar(time * pps, y + 4, math.max(0, math.min(p.dur, tl.total - time)) * pps, 14, 0.4, 0.75, 1, 0.3)
                 local tip = { title .. " pops up", when(time, p.ph), ("Stays up for %d sec"):format(p.dur) }
-                if editing then tip[#tip + 1] = "|cff40ff60Right-click to change when it pops up|r" end
-                icon(nil, time, y, { tip = tip, texture = ns.DIAGRAM_ICON, edge = { 0.4, 0.75, 1, 1 },
-                    menu = editing and function(root) ns.PopMenu(root, boss, sec) end or nil })
+                local box = ns.PopBox(boss, p.pop)
+                tip[#tip + 1] = box and ("Only for the players in %s"):format(box.title) or "For everyone"
+                if p.pop.mine then tip[#tip + 1] = "The picture shows only each player's own name" end
+                local hidden = ns.PopHidden(boss, sec, p.pop)
+                if hidden then tip[#tip + 1] = "|cff9aa4b8Hidden on your screen|r" end
+                tip[#tip + 1] = editing and "|cff40ff60Right-click for its options" .. (ns.Arranging() and ", drag to move it" or "") .. "|r" or "|cff40ff60Right-click to hide it on your screen|r"
+                icon(nil, time, y, { tip = tip, texture = ns.DIAGRAM_ICON, edge = box and { 1, 0.82, 0.25, 1 } or { 0.4, 0.75, 1, 1 },
+                    pop = { boss = boss, section = sec, pop = p.pop, ph = p.ph, at = p.at, cast = p.cast }, open = true, off = hidden,
+                    menu = function(root)
+                        root:CreateTitle(title)
+                        ns.PopItemMenu(root, boss, sec, p.pop)
+                    end })
             end
         end
         y = y + ROW

@@ -355,7 +355,10 @@ function ns.CleanBoss(sb)
                 section.pops = type(ss.pops) == "table" and #ss.pops > 0 and list(ss.pops, 8, function(p)
                     if type(p) ~= "table" then return end
                     return { spell = num(p.spell, 1, BIG), n = math.floor(num(p.n, 0, 200) or 0), ph = num(p.ph, 0, 50) or 1, t = num(p.t, -60, 7200) or 0,
-                        lead = num(p.lead, 0, 60) or 0, dur = num(p.dur, 1, 120) or 8 }
+                        lead = num(p.lead, -60, 60) or 0, dur = num(p.dur, 1, 120) or 8,
+                        -- box: only the players in that box see it. mine: the picture shows only each player's own name.
+                        box = num(p.box, 1, BIG) and math.floor(num(p.box, 1, BIG)) or nil, mine = p.mine == true or nil,
+                        id = num(p.id, 1, BIG) and math.floor(num(p.id, 1, BIG)) or nil }
                 end) or nil
             else section.lines = list(ss.lines, 80, cleanLine) end
             section.hide = ss.hide == true or nil
@@ -1117,6 +1120,29 @@ end
 
 -- Classes with a spell that makes them immune: Ice Block, Divine Shield,
 -- Aspect of the Turtle, Cloak of Shadows.
+-- A pop-up linked to a box is only for the players in it. A box that's gone: everyone.
+function ns.PopForMe(boss, pop)
+    if not pop.box then return true end
+    for _, s in ipairs(boss.sections) do
+        if s.id == pop.box and s.lines then
+            for _, line in ipairs(s.lines) do
+                for _, name in ipairs(line.names) do if ns.IsMe(name) then return true end end
+            end
+            return false
+        end
+    end
+    return true
+end
+-- Hidden on this screen only, as with reminders.
+function ns.PopKey(boss, section, pop)
+    if pop.id then return table.concat({ boss.enc, section.id, "p" .. pop.id }, "|") end
+    return table.concat({ boss.enc, section.id, pop.spell or 0, pop.n or 0, pop.ph or 1, pop.t or 0 }, "|")
+end
+function ns.PopHidden(boss, section, pop) return GNAssignmentsDB.hidePop and GNAssignmentsDB.hidePop[ns.PopKey(boss, section, pop)] or false end
+function ns.PopBox(boss, pop)
+    for _, s in ipairs(pop.box and boss.sections or {}) do if s.id == pop.box and s.lines then return s end end
+end
+
 ns.IMMUNE = { MAGE = true, PALADIN = true, HUNTER = true, ROGUE = true }
 -- Players in an immunity box whose class has no immunity. Unknown classes pass.
 function ns.NoImmunity(boss)
