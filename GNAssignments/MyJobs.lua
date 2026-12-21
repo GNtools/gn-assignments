@@ -202,7 +202,8 @@ local function window(name, key)
     f:SetScript("OnDragStop", function(self)
         self:StopMovingOrSizing()
         local scale = self.scaled or 1
-        saved()[key] = { x = self:GetLeft() * scale, y = self:GetTop() * scale }
+        -- h: the screen's height then, so the spot can be told from the top too.
+        saved()[key] = { x = self:GetLeft() * scale, y = self:GetTop() * scale, h = UIParent:GetHeight() }
     end)
     return f
 end
@@ -414,9 +415,18 @@ function ns.PlaceWindows(on)
             picture:Show()
             drawPicture()
         end
-    elseif picture and picture.sample then
-        picture.sample = nil
-        picture:Hide()
+    else
+        -- Locking keeps where both are, moved or not.
+        for _, f in ipairs({ jobs, picture }) do
+            if f and f:IsShown() and f:GetLeft() then
+                local scale = f.scaled or 1
+                saved()[f == jobs and "place" or "picPlace"] = { x = f:GetLeft() * scale, y = f:GetTop() * scale, h = UIParent:GetHeight() }
+            end
+        end
+        if picture and picture.sample then
+            picture.sample = nil
+            picture:Hide()
+        end
     end
     for _, f in ipairs({ jobs, picture }) do
         if f then

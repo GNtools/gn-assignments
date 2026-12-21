@@ -2,7 +2,7 @@
 ## Title: GN Assignments
 ## Notes: Build boss assignments, link them to boss casts, draw positions, share them and send the NSRT note.
 ## Author: GN
-## Version: 2.9.7
+## Version: 2.9.8
 ## SavedVariables: GNAssignmentsDB
 ## OptionalDeps: NorthernSkyRaidTools
 ## IconTexture: Interface\Icons\INV_Misc_Note_01

@@ -287,6 +287,7 @@ AceComm:RegisterComm(PREFIX, function(...) ns.OnComm(...) end)
 local function upgradeSaved(db)
     local cds = db.cds
     db.cds, db.stamp, db.sharedStamp = nil, nil, nil
+    db.classSpells = nil -- from 2.9.2, which read each class's spells in the raid
     if not db.data then return end
     -- New in 2.2: roles. Planners pass theirs on with the next share.
     local changed = ns.FillRoles(db.data)
