@@ -10,7 +10,7 @@ const GRID = 24, GAP = 8, ROWH = 22;
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
 const copy = v => JSON.parse(JSON.stringify(v));
-const VERSION = "2.9.0"; // the addon version this page matches
+const VERSION = "2.9.1"; // the addon version this page matches
 const now = () => Math.floor(Date.now() / 1000);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const mem = {
@@ -30,8 +30,15 @@ const SEASONS = [
   ["Midnight Season 2", [["Nek'zali", 3470], ["Lost Explorers", 3497], ["Sentinels", 3445], ["Sszorak", 3420], ["Vashnik", 3455], ["Twin Fangs", 3421], ["Coiled Altar", 3429], ["Ula'tek", 3492], ["Wavecaller", 3379], ["Kith'ix", 3513]]],
   ["Midnight Season 3", [["Noctinaxx", 3549], ["Azhemoth", 3540], ["Keth'rezar", 3541], ["Eccutus", 3542], ["Vixilath", 3543], ["Gemellus Prime", 3545], ["The Oracle", 3544], ["Archaedas", 3546], ["Xal'atath", 3547]]],
 ];
-const TYPES = [["names", "Normal"], ["note", "Normal, and printed as text in the note"], ["kicks", "Kick order for NSRT's kick display"], ["soakgroups", "Ula'tek intermission soaks for NSRT (rows = group 1, 2, 3)"]];
-const TYPE_MARK = { note: "in note", kicks: "kicks, in note", soakgroups: "soak groups, in note" };
+const TYPES = [["names", "Normal"], ["note", "Normal, and printed as text in the note"], ["kicks", "Kick order for NSRT's kick display"], ["soakgroups", "Ula'tek intermission soaks for NSRT (rows = group 1, 2, 3)"], ["immune", "Immunities (warns about classes without one)"]];
+const TYPE_MARK = { note: "in note", kicks: "kicks, in note", soakgroups: "soak groups, in note", immune: "immunities" };
+// Classes with an immunity: Ice Block, Divine Shield, Aspect of the Turtle, Cloak of Shadows.
+const IMMUNE = new Set(["MAGE", "PALADIN", "HUNTER", "ROGUE"]);
+function noImmunity(b) {
+  const out = new Map();
+  for (const s of b.sections) if (s.type === "immune") for (const l of s.lines || []) for (const n of l.names) { const c = CLASSES[cls(n)]?.[0]; if (c && !IMMUNE.has(c) && !out.has(key(n))) out.set(key(n), [n, s.title + (l.label ? ": " + l.label : "")]); }
+  return [...out.values()];
+}
 
 /* ------------------------------------------------------------------ plan */
 let plan = null, dirty = false, undo = [];
@@ -256,7 +263,7 @@ function isMe(t) {
   return person(t) === mine;
 }
 const cname = t => `<span style="color:${color(t)}">${esc(nm(t))}</span>`;
-const nameText = t => isMe(t) ? `<span style="color:var(--me)">&gt;${esc(nm(t))}&lt;</span>` : cname(t);
+const nameText = t => isMe(t) ? `<span class="meName">${cname(t)}</span>` : cname(t); // a box behind mine, class color kept
 const sorted = ns => [...ns].sort((a, b) => (order.get(key(a)) ?? 9e6) - (order.get(key(b)) ?? 9e6));
 const onRoster = (b, n) => b.roster.findIndex(x => key(x) === key(n));
 const makeName = (v, c) => { const n = v.replace(/-.*/, "").replace(/[\s|;^~`+=()]/g, ""); return n && `${n}(${CLASSES[c][2]})`; };
@@ -735,7 +742,8 @@ function checkHtml(b) {
     const k = key(n), p = person(n); if (isToken(n) || has.has(k)) continue;
     const c = p && on.get(p); if (!c) { const w = miss.get(nm(n)) || new Map(); w.set(s, [...(w.get(s) || []), l.label || ""]); miss.set(nm(n), w); } else if (chars.has(k) && p.nick?.toLowerCase() !== k) wrong.set(nm(n), nm(c));
   }
-  return [miss.size ? `<span style="color:#ff6060">Assigned but not on this boss's roster:</span> ${[...miss].map(([x, m]) => { const w = [...m].map(([s, ls]) => ls.length === 1 && ls[0] && ls[0].length <= 14 ? `${s.title}: ${ls[0]}` : s.title); return `${esc(x)} <span class="dim">(${esc(w.length > 3 ? w.slice(0, 3).join(", ") + `, ${w.length - 3} more` : w.join(", "))})</span>`; }).join(", ")}` : "", wrong.size ? `<span style="color:#ffb040">Assigned on a different character:</span> ${esc([...wrong].map(([x, y]) => `${x} (roster has ${y})`).join(", "))}` : ""].filter(Boolean);
+  return [miss.size ? `<span style="color:#ff6060">Assigned but not on this boss's roster:</span> ${[...miss].map(([x, m]) => { const w = [...m].map(([s, ls]) => ls.length === 1 && ls[0] && ls[0].length <= 14 ? `${s.title}: ${ls[0]}` : s.title); return `${esc(x)} <span class="dim">(${esc(w.length > 3 ? w.slice(0, 3).join(", ") + `, ${w.length - 3} more` : w.join(", "))})</span>`; }).join(", ")}` : "", wrong.size ? `<span style="color:#ffb040">Assigned on a different character:</span> ${esc([...wrong].map(([x, y]) => `${x} (roster has ${y})`).join(", "))}` : "",
+    ...(() => { const ni = noImmunity(b); return ni.length ? [`<span style="color:#ff6060">On an immunity but their class has none:</span> ${ni.map(([n, w]) => `${cname(n)} <span class="dim">(${esc(w)})</span>`).join(", ")}`] : []; })()].filter(Boolean);
 }
 function boxHtml(b, s, tl) {
   const shut = closed(s), mark = [s.hide && "hidden", TYPE_MARK[s.type]].filter(Boolean).join(", ");
