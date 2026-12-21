@@ -9,7 +9,7 @@ local fight -- the pull that is running: { enc, start }
 BINDING_NAME_GNASSIGNMENTS_MYJOBS = "Show or hide My jobs"
 local BINDING = "GNASSIGNMENTS_MYJOBS"
 
-local DEFAULT = { show = "note", secs = 20, scale = 1, alpha = 1, phase = false, picScale = 1, picAlpha = 1, picMine = false, pops = true, spots = true }
+local DEFAULT = { show = "note", secs = 20, scale = 0.75, alpha = 0.7, phase = false, picScale = 1, picAlpha = 0.65, picMine = false, pops = true, spots = true }
 local placing -- the windows can be dragged to their place while this is on
 local MODES = {
     { "note", "When the raid leader sends the note" },
@@ -167,7 +167,7 @@ local function dress(f, key, scale, alpha, x, y)
     local at = saved()[key]
     f:ClearAllPoints()
     if at then f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", at.x / scale, at.y / scale)
-    else f:SetPoint("TOP", x / scale, y / scale) end
+    else f:SetPoint("TOPLEFT", UIParent, "TOPLEFT", x / scale, y / scale) end -- x, y from the top left corner
 end
 local function window(name, key)
     local f = ns.Panel(UIParent, 0.05, 0.06, 0.08, 0.9, name)
@@ -242,7 +242,7 @@ local function drawJobs()
     jobs.reminders:SetShown(not fight)
     jobs:SetSize(380, jobs.text:GetStringHeight() + (fight and 50 or 88) + math.ceil(n / 2) * 28)
     jobs.scaled = get("scale")
-    dress(jobs, "place", get("scale"), get("alpha"), 0, -140)
+    dress(jobs, "place", get("scale"), get("alpha"), 142, -6)
 end
 
 function ns.ShowMyJobs()
@@ -319,7 +319,7 @@ function drawPicture()
         picture.title:SetText("Diagrams pop up here")
         picture.clip:Hide()
         picture:SetSize(WIDTH + 12, WIDTH * 0.6 + 34)
-        dress(picture, "picPlace", get("picScale"), get("picAlpha"), 360, -140)
+        dress(picture, "picPlace", get("picScale"), get("picAlpha"), 713, 0)
         return
     end
     picture.clip:Show()
@@ -335,7 +335,7 @@ function drawPicture()
     picture.canvas.mine = get("picMine")
     ns.DrawDiagram(picture.canvas, boss, section, WIDTH * z / 1000)
     picture.scaled = get("picScale")
-    dress(picture, "picPlace", get("picScale"), get("picAlpha"), 360, -140)
+    dress(picture, "picPlace", get("picScale"), get("picAlpha"), 713, 0)
 end
 
 local function makePicture()
