@@ -10,7 +10,7 @@ const GRID = 24, GAP = 8, ROWH = 22;
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
 const copy = v => JSON.parse(JSON.stringify(v));
-const VERSION = "2.8.2"; // the addon version this page matches
+const VERSION = "2.8.3"; // the addon version this page matches
 const now = () => Math.floor(Date.now() / 1000);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const mem = {
@@ -113,18 +113,46 @@ function mergePlan(into, from) {
   if (newer) into.made = from.made;
   return n || +newer;
 }
-/* The reader's own reminders: encounter -> { events, rows }. Only in this browser, never in the plan, the draft or what Save writes.
+/* The reader's own reminders: encounter -> { events, rows }, for whoever is picked under I am. Only in this browser, never in the plan, the draft or what Save writes.
    ownB(b) looks enough like a boss for everything that edits cooldowns. */
 let own = {}; const ownBoss = {};
 const cleanOwn = v => ({ events: list(v?.events).filter(e => e && typeof e === "object").map(e => ({ ...e, t: +e.t || 0, ph: +e.ph || 1, names: list(e.names).map(String), ...(e.spell ? { spell: +e.spell } : {}) })), ...(list(v?.rows).length ? { rows: list(v.rows).filter(q => q?.name).map(q => ({ name: String(q.name), spells: list(q.spells).map(Number) })) } : {}) });
 const readOwn = v => Object.fromEntries(Object.entries(v && typeof v === "object" ? v : {}).filter(([k]) => +k > 0).map(([k, x]) => [+k, cleanOwn(x)]));
-own = readOwn(mem.get("mine"));
+// Kept per person: { v: 2, by: { name under I am: { encounter: ... } } }. The old kind held everyone's
+// in one, so it is split by whose characters the reminders are for.
+let ownAll = null, ownFor = null;
+function ownStore() {
+  if (ownAll) return ownAll;
+  const s = mem.get("mine"), who = n => { const p = person(n); return p ? personName(p) : nm(n); }; ownAll = {};
+  if (s?.v === 2) { for (const [k, v] of Object.entries(s.by || {})) ownAll[k] = readOwn(v); return ownAll; }
+  for (const [enc, v] of Object.entries(readOwn(s))) {
+    const at = n => (ownAll[who(n)] ||= {})[enc] ||= { events: [] };
+    for (const e of v.events) if (e.names[0]) at(e.names[0]).events.push(e);
+    for (const r of v.rows || []) (at(r.name).rows ||= []).push(r);
+  }
+  return ownAll;
+}
+// The reminders of whoever is picked now. Undo steps of somebody else's are dropped.
+function pickOwn() {
+  if (ownAll && ownFor === me) return;
+  ownStore(); if (ownFor !== null && ownFor !== me) undo = undo.map(u => u.mine ? u.data : u).filter(Boolean);
+  own = copy(ownAll[me] || {}); ownFor = me; for (const k in ownBoss) delete ownBoss[k];
+}
+function renameOwn(from, to) { ownStore(); if (from === to || !ownAll[from]) return; ownAll[to] = ownAll[from]; delete ownAll[from]; if (ownFor === from) ownFor = to; keepOwn(); }
+// Only what is for this person's characters.
+const onlyMine = v => Object.fromEntries(Object.entries(v).map(([k, x]) => {
+  const is = n => mine && person(n) === mine, events = x.events.map(e => ({ ...e, names: e.names.filter(is) })).filter(e => e.names.length), rows = (x.rows || []).filter(r => is(r.name));
+  return [k, { events, ...(rows.length ? { rows } : {}) }];
+}).filter(([, x]) => x.events.length || x.rows));
 function ownB(b) { b = b.of || b; const p = ownBoss[b.enc] ||= { personal: true, enc: b.enc, sections: [], custom: [] }, v = own[b.enc] ||= { events: [] }; return Object.assign(p, { of: b, name: b.name, roster: b.roster, events: v.events, rows: v.rows }); }
 const here = b => b === (b.personal ? ownB(B()) : B()); // is b still the boss on screen?
 // A boss without any is left out, so it never empties the other side's.
-const fullOwn = () => Object.fromEntries(Object.entries(own).filter(([, v]) => v.events.length || v.rows?.length)), keepOwn = () => mem.set("mine", fullOwn());
-// "I am": the characters, whoever is on this boss first, and anyone who already has a reminder of one's own.
-const myChars = b => { const l = [...(mine?.chars || [])].sort((x, y) => (onRoster(b, y) >= 0) - (onRoster(b, x) >= 0)); for (const n of [...ownB(b).events.flatMap(e => e.names), ...(ownB(b).rows || []).map(r => r.name)]) if (!l.some(x => key(x) === key(n))) l.push(n); return l; };
+const fullOwn = () => Object.fromEntries(Object.entries(own).filter(([, v]) => v.events.length || v.rows?.length)), keepOwn = () => {
+  ownStore(); if (me) { const f = fullOwn(); if (Object.keys(f).length) ownAll[me] = f; else delete ownAll[me]; }
+  mem.set("mine", { v: 2, by: ownAll });
+};
+// "I am": the characters, whoever is on this boss first.
+const myChars = b => [...(mine?.chars || [])].sort((x, y) => (onRoster(b, y) >= 0) - (onRoster(b, x) >= 0));
 // Every edit goes through here. bosses: what changed; players: the player list did too.
 function change(fn, bosses = [B()], players = false) {
   const p = bosses[0]; if (p?.personal) { undo.push({ mine: copy(own) }); if (undo.length > 50) undo.shift(); const out = fn(); own[p.enc] = { events: p.events, ...(p.rows ? { rows: p.rows } : {}) }; keepOwn(); render(); return out; }
@@ -610,7 +638,7 @@ function render() {
     $("#main").innerHTML = `<div class="start"><h1>No plan here yet</h1><span>In WoW type /gna, choose More, then Export and press Ctrl+C.</span><div><button class="go" data-a="paste">Import</button></div></div>`; return;
   }
   if (!G()) group = 1;
-  index();
+  index(); pickOwn();
   if (!B()) { const bs = seasonBosses(1); enc = (bs.find(b => b.sections.length) || bs[0] || G().bosses.find(b => !b.gone))?.enc; }
   const b = B(), s = season(), keep = document.querySelector("#bosses")?.scrollLeft;
   $("#side").innerHTML = `<button data-a="group">${esc(G().name)} &#9662;</button><div id="bosses">${seasonBosses(s, G(), true).map(x => `<button data-a="boss" data-m="boss" data-enc="${+x.enc}" class="${x.enc === enc ? "on" : ""}${x.sections.length ? "" : " none"}">${esc(x.name)}</button>`).join("")}</div>
@@ -1198,7 +1226,7 @@ function playersPage(b) {
 }
 function personMenu(p, e) {
   return [{ title: esc(personName(p)) }, B1("Add character", () => setTimeout(() => newChar(e.clientX, e.clientY, n => pchange(() => p.chars.push(n))))), SUB("Role", () => ROLES.map(([r, l]) => RAD(l, () => p.role === r, () => pchange(() => { p.role = r; })))), raidGroupSub(B(), p),
-    B1(p.nick ? "Change nickname" : "Add nickname", () => prompt1("Nickname", p.nick, v => { const was = personName(p) === me; pchange(() => { v ? p.nick = v : delete p.nick; }); if (was) { me = personName(p); mem.set("me", me); render(); } })), RED("Remove player", () => pchange(() => plan.data.players.splice(plan.data.players.indexOf(p), 1)))];
+    B1(p.nick ? "Change nickname" : "Add nickname", () => prompt1("Nickname", p.nick, v => { const was = personName(p) === me, old = personName(p); pchange(() => { v ? p.nick = v : delete p.nick; }); renameOwn(old, personName(p)); if (was) { me = personName(p); mem.set("me", me); render(); } })), RED("Remove player", () => pchange(() => plan.data.players.splice(plan.data.players.indexOf(p), 1)))];
 }
 function charMenu(p, j) {
   const c = p.chars[j], all = plan.data.players, drop = () => { if (!p.chars.length) all.splice(all.indexOf(p), 1); };
@@ -1272,7 +1300,7 @@ function takeIn(p, want) {
   const parts = {}; for (const [k] of PARTS) if (p.parts[k] && want[k]) parts[k] = true;
   if (!Object.keys(parts).length) return ["Nothing you ticked is in that text."];
   if (!plan && !anyShared(parts)) return ["Import a plan first, then your own reminders."];
-  const was = plan && copy(plan.data), mineWas = copy(own), said = [], { parts: _, personal, ...code } = p; let shared = false;
+  const was = plan && copy(plan.data), mineWas = copy(own), said = []; let { parts: _, personal, ...code } = p; let shared = false;
   if (anyShared(parts) && (!plan || wholePlan(parts))) {
     shared = true; if (!wholePlan(parts)) { code.data = partOf(code.data, parts); fillBosses(code.data); }
     if (plan && plan.data.id === code.data.id) { const n = mergePlan(plan, code); said.push(n ? "Imported." : "The page already had the newest version of every boss."); if (!n) shared = "same"; } else { plan = code; enc = 0; said.push("Imported."); }
@@ -1285,7 +1313,9 @@ function takeIn(p, want) {
     fillBosses(plan.data); if (parts.assign || parts.group) for (const k of ["spells", "times", "casts", "art"]) plan[k] = code.made > plan.made ? { ...plan[k], ...code[k] } : { ...code[k], ...plan[k] };
     shared = true; said.push(`${touched.length} boss page(s) updated.`);
   }
-  if (parts.personal) { Object.assign(own, copy(personal)); keepOwn(); const got = Object.entries(personal).filter(([, v]) => v.events.length).map(([k, v]) => `${esc(plan.data.groups.flatMap(g => g.bosses).find(x => x.enc === +k)?.name || k)} ${v.events.length}`); said.push(got.length ? `Your own reminders: ${got.join(", ")}.` : "No own reminders in it."); }
+  if (parts.personal) index(), pickOwn();
+  if (parts.personal && !mine) said.push("Pick your name under I am, then import again for your own reminders.");
+  else if (parts.personal) { personal = onlyMine(personal); Object.assign(own, copy(personal)); keepOwn(); const got = Object.entries(personal).filter(([, v]) => v.events.length).map(([k, v]) => `${esc(plan.data.groups.flatMap(g => g.bosses).find(x => x.enc === +k)?.name || k)} ${v.events.length}`); said.push(got.length ? `Your own reminders: ${got.join(", ")}.` : "No own reminders in it."); }
   if (was || parts.personal) { const entry = parts.personal ? { mine: mineWas, ...(shared === true && was ? { data: was } : {}) } : shared === true && was; if (entry) undo.push(entry); } if (shared === true && !was) undo = [];
   if (shared) changed(); else render();
   return [said.join(" "), true];
