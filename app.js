@@ -10,7 +10,7 @@ const GRID = 24, GAP = 8, ROWH = 22;
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
 const copy = v => JSON.parse(JSON.stringify(v));
-const VERSION = "2.9.5"; // the addon version this page matches
+const VERSION = "2.9.6"; // the addon version this page matches
 const now = () => Math.floor(Date.now() / 1000);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const mem = {
@@ -34,6 +34,16 @@ const TYPES = [["names", "Normal"], ["note", "Normal, and printed as text in the
 const TYPE_MARK = { note: "in note", kicks: "kicks, in note", soakgroups: "soak groups, in note", immune: "immunities" };
 // Classes with an immunity: Ice Block, Divine Shield, Aspect of the Turtle, Cloak of Shadows.
 const IMMUNE = new Set(["MAGE", "PALADIN", "HUNTER", "ROGUE"]);
+// When each diagram pops up in the fight (set in the game): { s, ph, at, dur }, at in its phase.
+function popTimes(b, tl) {
+  const out = [];
+  for (const s of b.sections) for (const p of s.pic && Array.isArray(s.pops) ? s.pops : []) {
+    if (!p || typeof p !== "object") continue; const dur = +p.dur || 0, lead = +p.lead || 0;
+    if (p.spell) { for (const a of tl.abilities) if (a.spell === +p.spell && a.ph === (+p.ph || 1)) for (const c of a.casts) if (!+p.n || +p.n === c.n) out.push({ s, ph: a.ph, at: c.t - lead, dur }); }
+    else out.push({ s, ph: +p.ph || 1, at: (+p.t || 0) - lead, dur });
+  }
+  return out.sort((x, y) => x.ph - y.ph || x.at - y.at);
+}
 function noImmunity(b) {
   const out = new Map();
   for (const s of b.sections) if (s.type === "immune") for (const l of s.lines || []) for (const n of l.names) { const c = CLASSES[cls(n)]?.[0]; if (c && !IMMUNE.has(c) && !out.has(key(n))) out.set(key(n), [n, s.title + (l.label ? ": " + l.label : "")]); }
@@ -1196,13 +1206,24 @@ function drawTime(b = B(), can = edit || canSave(), length) {
     for (const n of cs) { const l = eventsOf(ob, n).map(e => ({ e, n, ...fight(tl, e.ph, e.t) })); T.uses.push(...l); drawPlayer(n, ob, l); }
   }
   dnN += `<div style="height:8px"></div>`; y += 8;
-  head("links", "Assignments linked to casts", lrows.length);
+  // Diagrams the game pops up in the fight: a line each, with how long they stay up. Only shown here.
+  const pops = popTimes(b, tl), popSecs = [...new Set(pops.map(p => p.s))];
+  head("links", "Assignments linked to casts", lrows.length + popSecs.length);
   if (!folded.links) lrows.forEach((r, i) => {
     const t = esc(r.s.title + (r.l.label ? ": " + r.l.label : "")); dn += stripe(i, y); dnN += `<div title="${t}">${t}</div>`;
     for (const h of r.here) { dn += icon(h.a.spell, h, y, r.l.mute ? "#666" : "#40ff66", { tip: [t, `${esc(h.a.name)} at ${time(h.at)}`, r.l.names.map(cname).join(", ") || "Nobody yet", ...(r.l.note ? [esc(r.l.note)] : []), ...(h.over ? [OVER] : []), ...hint("Right-click to change this row")], menu: () => rowMenu(b, r.s, r.l) }); }
     y += ROWH;
   });
-  if (!lrows.length && !folded.links) { dnN += `<div class="dim">None yet.</div>`; y += ROWH; }
+  if (!folded.links) popSecs.forEach((s, i) => {
+    const t = esc(s.title || "Diagram"); dn += stripe(lrows.length + i, y); dnN += `<div title="${t}"><img alt="" class="ic" src="${ICONS}inv_misc_map_01.jpg"> ${t}</div>`;
+    for (const p of pops.filter(p => p.s === s)) {
+      const f = fight(tl, p.ph, Math.max(0, p.at)); if (f.over) continue;
+      dn += `<i class="ab" style="left:${X(f.at)}px;top:${y + 4}px;width:${X(Math.max(0, Math.min(p.dur, len - f.at)))}px;height:14px;background:#66bfff;opacity:.3"></i>`;
+      dn += `<div class="ev" data-d="" data-m="ev" data-t="${act({ tip: [`${t} pops up`, when(f, p.ph), `Stays up for ${p.dur} sec`, `<span class="dim">Set in the game: right-click the diagram's title</span>`], menu: () => null })}" style="left:${X(f.at)}px;top:${y + 1}px;border-color:#66bfff"><img alt="" src="${ICONS}inv_misc_map_01.jpg" draggable="false"></div>`;
+    }
+    y += ROWH;
+  });
+  if (!lrows.length && !popSecs.length && !folded.links) { dnN += `<div class="dim">None yet.</div>`; y += ROWH; }
   dnN += `<div style="height:8px"></div>`; y += 8;
   // Every player on the boss, then whoever else still has something here.
   const who = new Map(), ros = [], gone = [], of = (n, l) => { const k = key(n); if (!who.has(k)) { who.set(k, []); l.push(n); } return who.get(k); };
