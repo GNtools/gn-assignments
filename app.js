@@ -10,7 +10,7 @@ const GRID = 24, GAP = 8, ROWH = 22;
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
 const copy = v => JSON.parse(JSON.stringify(v));
-const VERSION = "2.8.8"; // the addon version this page matches
+const VERSION = "2.8.9"; // the addon version this page matches
 const now = () => Math.floor(Date.now() / 1000);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const mem = {
@@ -1054,12 +1054,16 @@ ${s ? `<b>Casts</b><div class="lk">${e.links.map(k => esc(linkText(k, timeline(b
 <b>Your jobs</b><div>${tick("job", "Show in Your jobs", e.job)}${s ? tick("remind", "Remind these players", !e.mute) : tick("allJobs", "Same for all of this player's")}</div>
 </div>${linked.length > 1 ? `<div>${tick("same", `Use all of this, except the text, for all ${linked.length} linked rows of ${esc(s.title)}`)}</div>` : e.spell ? `<div>${tick("same", `Use all of this, except time and text, for every ${esc(spellName(e.spell))} of ${esc(nm(name))}`)}</div>` : ""}<div class="bt"><button class="go" style="margin-right:auto">Save</button><button type="button" data-x>Cancel</button></div>`, true);
   d.$("[data-snd]").onclick = ev => menu(...under(ev.target), SOUNDS.map(x => B1(x, () => { d.f.elements.sound.value = x; })));
+  // Typing words picks "These words"; another choice empties them.
+  d.f.addEventListener("input", ev => { if (ev.target.name === "say" && ev.target.value) { const r = [...d.f.querySelectorAll("[name=tts]")].find(x => x.value === "own"); if (r) r.checked = true; } });
+  d.f.addEventListener("change", ev => { if (ev.target.name === "tts" && ev.target.value !== "own" && d.f.elements.say) d.f.elements.say.value = ""; });
   d.f.onsubmit = ev => {
     ev.preventDefault(); const v = new FormData(d.f), T1 = k => (v.get(k) || "").replace(/[|;]/g, "").trim(), sec = k => { const t = parseTime(T1(k)); return t > 0 ? t : undefined; }, bad = t => { d.$("[data-h]").innerHTML = `<span style="color:#ff9040">${t}</span>`; };
     if (!here(b) || !(s ? b.sections.includes(s) && s.lines.includes(e) : b.events.includes(e))) return bad(`This ${s ? "row" : "cooldown"} changed in the meantime. Close this and open it again.`);
-    const text = T1("text"); if (!s && !text && !e.spell && !(T1("tts") === "own" && T1("say")) && !T1("sound")) return bad("A reminder without a spell needs a text, words to read out or a sound.");
+    const tts = T1("say") && !T1("tts") ? "own" : T1("tts"); // words typed are meant to be read out
+    const text = T1("text"); if (!s && !text && !e.spell && !(tts === "own" && T1("say")) && !T1("sound")) return bad("A reminder without a spell needs a text, words to read out or a sound.");
     const cd = sec("cd"), ch = clamp(Math.floor(+T1("ch") || 1), 1, 10), sid = Math.floor(+T1("sid")) || 0, glow = [...v.getAll("glow"), ...strangers], num = k => { const t = sec(k); return t ? String(+t.toFixed(2)) : ""; }, set = (o, k, x) => { if (x) o[k] = x; else delete o[k]; };
-    const fields = { DisplayType: T1("display"), TTS: T1("tts") === "own" ? T1("say") || "true" : T1("tts"), countdown: sec("count") ? String(Math.max(1, Math.floor(sec("count")))) : "", dur: num("dur"), TTSTimer: num("timer"), colors: T1("color"), sound: T1("sound"), glowunit: glow.join(" ") };
+    const fields = { DisplayType: T1("display"), TTS: tts === "own" ? T1("say") || "true" : tts, countdown: sec("count") ? String(Math.max(1, Math.floor(sec("count")))) : "", dur: !s && T1("dur") !== "" && parseTime(T1("dur")) === 0 ? "0" : num("dur"), TTSTimer: num("timer"), colors: T1("color"), sound: T1("sound"), glowunit: glow.join(" ") };
     if (s) {
       const same = v.has("same"), dur = sec("dur"); d.close();
       return change(() => {
