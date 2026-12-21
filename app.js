@@ -10,7 +10,7 @@ const GRID = 24, GAP = 8, ROWH = 22;
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
 const copy = v => JSON.parse(JSON.stringify(v));
-const VERSION = "2.8.4"; // the addon version this page matches
+const VERSION = "2.8.5"; // the addon version this page matches
 const now = () => Math.floor(Date.now() / 1000);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const mem = {
