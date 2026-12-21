@@ -4,13 +4,14 @@
 // The plan is in plan.js next to this file. Save writes that file back to the
 // GitHub repository the page is served from, with the editor key typed in once.
 (() => {
-const ART = window.GNA_ART || {}, CDS = window.GNA_CDS || {};
+const ART = window.GNA_ART || {}, CDS_ART = window.GNA_CDS || {};
+let CDS = CDS_ART; // the plan's own lists, when the game sent them: what its players' games have now
 const WEB = "GNW1:", PARTIAL = "GNW2:", PARTS = [["assign", "Assignments"], ["group", "Group reminders"], ["personal", "My reminders"], ["roster", "Rosters"]], SHARED = { assign: true, group: true, roster: true };
 const GRID = 24, GAP = 8, ROWH = 22;
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
 const copy = v => JSON.parse(JSON.stringify(v));
-const VERSION = "2.9.1"; // the addon version this page matches
+const VERSION = "2.9.2"; // the addon version this page matches
 const now = () => Math.floor(Date.now() / 1000);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const mem = {
@@ -116,7 +117,8 @@ function merge(into, from) {
 function mergePlan(into, from) {
   const n = merge(into.data, from.data);
   const newer = from.made > into.made, [a, z] = newer ? [into, from] : [from, into];
-  for (const k of ["spells", "times", "casts", "art"]) into[k] = { ...a[k], ...z[k] };
+  for (const k of ["spells", "times", "casts", "art", "cds", "classSpells"]) into[k] = { ...a[k], ...z[k] };
+  useCds.from = null;
   if (newer) into.made = from.made;
   return n || +newer;
 }
@@ -270,8 +272,18 @@ const makeName = (v, c) => { const n = v.replace(/-.*/, "").replace(/[\s|;^~`+=(
 
 /* ------------------------------------------------------------------ spells: names and icons from Wowhead */
 const ICONS = "https://wow.zamimg.com/images/wow/icons/large/", known = mem.get("spells", {}), asked = {};
-const listed = {}; for (const l of Object.values(CDS)) for (const [id, , , n, ic] of l) listed[id] = [ic, n];
-const spellName = id => plan?.spells[id] || known[id]?.[1] || listed[id]?.[1] || (id ? "Spell " + id : "");
+const listed = {}, artOf = {}; for (const l of Object.values(CDS_ART)) for (const [id, , , n, ic] of l) listed[id] = artOf[id] = [ic, n];
+// Every spell of a class that its players' games know, from the plan.
+let classNames = {};
+const spellName = id => plan?.spells[id] || classNames[id] || known[id]?.[1] || listed[id]?.[1] || (id ? "Spell " + id : "");
+function useCds() {
+  if (useCds.from === plan) return; useCds.from = plan;
+  const pc = plan?.cds && typeof plan.cds === "object" ? plan.cds : null;
+  CDS = pc && Object.values(pc).some(l => Array.isArray(l) && Array.isArray(l[0])) ? Object.fromEntries(Object.entries(CDS_ART).map(([c, l]) => [c, Array.isArray(pc[c]) && pc[c].every(Array.isArray)
+    ? pc[c].map(([id, cd, k]) => [+id, +cd, String(k), artOf[id]?.[1] || plan.spells?.[id] || "Spell " + id, artOf[id]?.[0] || known[id]?.[0] || "inv_misc_questionmark"]) : l])) : CDS_ART;
+  for (const l of Object.values(CDS)) for (const [id, cd, , n, ic] of l) { listed[id] ||= [ic, n]; cdOf[id] = cd; }
+  classNames = {}; for (const m of Object.values(plan?.classSpells || {})) if (m && typeof m === "object") for (const [id, n] of Object.entries(m)) if (+id > 0 && typeof n === "string") classNames[id] = n;
+}
 const iconUrl = id => ICONS + (known[id]?.[0] || listed[id]?.[0] || "inv_misc_questionmark") + ".jpg";
 function spellImg(id, cl = "") {
   if (id > 0 && !known[id]) ask(id);
@@ -361,7 +373,7 @@ const getField = (x, k) => { for (const p of (x || "").split(";")) { const m = /
 // Spells known by name: the plan's, every listed cooldown, and ones looked up before.
 function findSpells(q, most = 6) {
   q = String(q || "").trim().toLowerCase(); if (!q) return [];
-  const ids = new Set([...Object.keys(plan?.spells || {}), ...Object.keys(listed), ...Object.keys(known)].map(Number)), out = [];
+  useCds(); const ids = new Set([...Object.keys(plan?.spells || {}), ...Object.keys(classNames), ...Object.keys(listed), ...Object.keys(known)].map(Number)), out = [];
   if (+q > 0) ids.add(Math.floor(+q));
   for (const id of ids) { const n = spellName(id), at = n.toLowerCase().indexOf(q); if (id > 0 && at >= 0) out.push({ id, name: n, start: at === 0 }); }
   return out.sort((a, b) => b.start - a.start || a.name.length - b.name.length || a.id - b.id).slice(0, most);
@@ -655,7 +667,7 @@ function bar(buttons) {
   el.innerHTML = `<b class="brand">GN Assignments <span class="dim">${VERSION}</span></b><div class="btns">${buttons}<button data-a="theme" title="Switches between the classic slate colors and the GN logo's indigo and violet. Only in this browser.">${mem.get("theme") === "gn" ? "Classic colors" : "GN colors"}</button></div>`;
 }
 function render() {
-  tip(); document.body.classList.toggle("gn", mem.get("theme") === "gn");
+  useCds(); tip(); document.body.classList.toggle("gn", mem.get("theme") === "gn");
   document.body.classList.toggle("arr", edit); document.body.classList.toggle("ed", edit || canSave());
   if (!plan) {
     bar(`<button data-a="paste">Import</button>`); $("#side").innerHTML = $("#head").innerHTML = ""; $("#foot").innerHTML = `<span id="status"></span>`;
@@ -995,7 +1007,7 @@ const toolObject = t => t.a === "dmark" ? { k: "mark", n: +t.n, s: 60 } : t.a ==
 const view = { zoom: 1, off: 0 }; let T = null; // T: what is on screen
 const cdOf = {}; for (const l of Object.values(CDS)) for (const [id, cd] of l) cdOf[id] = cd;
 const KINDS = [["heal", "Healing"], ["raid", "Raid defense"], ["ext", "On other players"], ["move", "Movement"], ["util", "Utility"], ["self", "Own defense"]];
-const classSpells = n => CDS[CLASSES[cls(n)]?.[0]] || [];
+const classSpells = n => (useCds(), CDS[CLASSES[cls(n)]?.[0]] || []);
 const addEvent = (b, at, n, spell, text, on) => change(() => { const [ph, t] = second(timeline(b), at); b.events.push({ t, ph, names: [n], ...(spell ? { spell } : {}), ...(text ? { text } : {}), ...(on ? { on } : {}) }); }, [b]);
 function spellSub(b, n, done) {
   const it = id => B1(`${spellImg(id, "ic")} ${esc(spellName(id))}`, () => done(n, id));
