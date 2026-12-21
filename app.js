@@ -10,7 +10,7 @@ const GRID = 24, GAP = 8, ROWH = 22;
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
 const copy = v => JSON.parse(JSON.stringify(v));
-const VERSION = "2.9.9"; // the addon version this page matches
+const VERSION = "3.0.0"; // the addon version this page matches
 const now = () => Math.floor(Date.now() / 1000);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const mem = {
@@ -39,8 +39,8 @@ function popTimes(b, tl) {
   const out = [];
   for (const s of b.sections) for (const p of s.pic && Array.isArray(s.pops) ? s.pops : []) {
     if (!p || typeof p !== "object") continue; const dur = +p.dur || 0, lead = +p.lead || 0;
-    if (p.spell) { for (const a of tl.abilities) if (a.spell === +p.spell && a.ph === (+p.ph || 1)) for (const c of a.casts) if (!+p.n || +p.n === c.n) out.push({ s, ph: a.ph, at: c.t - lead, dur }); }
-    else out.push({ s, ph: +p.ph || 1, at: (+p.t || 0) - lead, dur });
+    if (p.spell) { for (const a of tl.abilities) if (a.spell === +p.spell && a.ph === (+p.ph || 1)) for (const c of a.casts) if (!+p.n || +p.n === c.n) out.push({ s, p, ph: a.ph, at: c.t - lead, dur }); }
+    else out.push({ s, p, ph: +p.ph || 1, at: (+p.t || 0) - lead, dur });
   }
   return out.sort((x, y) => x.ph - y.ph || x.at - y.at);
 }
@@ -1219,7 +1219,7 @@ function drawTime(b = B(), can = edit || canSave(), length) {
     for (const p of pops.filter(p => p.s === s)) {
       const f = fight(tl, p.ph, Math.max(0, p.at)); if (f.over) continue;
       dn += `<i class="ab" style="left:${X(f.at)}px;top:${y + 4}px;width:${X(Math.max(0, Math.min(p.dur, len - f.at)))}px;height:14px;background:#66bfff;opacity:.3"></i>`;
-      dn += `<div class="ev" data-d="" data-m="ev" data-t="${act({ tip: [`${t} pops up`, when(f, p.ph), `Stays up for ${p.dur} sec`, `<span class="dim">Set in the game: right-click the diagram's title</span>`], menu: () => null })}" style="left:${X(f.at)}px;top:${y + 1}px;border-color:#66bfff"><img alt="" src="${ICONS}inv_misc_map_01.jpg" draggable="false"></div>`;
+      dn += `<div class="ev" data-d="" data-m="ev" data-t="${act({ tip: [`${t} pops up`, when(f, p.ph), `Stays up for ${p.dur} sec`, (bx => bx ? `Only for the players in ${esc(bx.title)}` : "For everyone")(b.sections.find(x => x.id === +p.p.box && x.lines)), ...(p.p.mine ? ["The picture shows only each player's own name"] : []), `<span class="dim">Set in the game: right-click it on the Timeline tab</span>`], menu: () => null })}" style="left:${X(f.at)}px;top:${y + 1}px;border-color:#66bfff"><img alt="" src="${ICONS}inv_misc_map_01.jpg" draggable="false"></div>`;
     }
     y += ROWH;
   });
