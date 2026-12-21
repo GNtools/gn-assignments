@@ -1,0 +1,17 @@
+name: Release the addon
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Zip the addon folder
+        run: zip -rq "GNAssignments-${GITHUB_REF_NAME#v}.zip" GNAssignments
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" GNAssignments-*.zip --title "GN Assignments ${GITHUB_REF_NAME#v}" --notes "Install with WowUp: Get Addons > Install from URL > this repository's address."

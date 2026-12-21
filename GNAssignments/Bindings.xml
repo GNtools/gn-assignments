@@ -1,0 +1,5 @@
+<Bindings>
+	<Binding name="GNASSIGNMENTS_MYJOBS" category="GN Assignments">
+		GNAssignments_ToggleMyJobs()
+	</Binding>
+</Bindings>

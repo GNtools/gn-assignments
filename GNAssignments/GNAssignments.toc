@@ -1,0 +1,27 @@
+## Interface: 120200, 120107
+## Title: GN Assignments
+## Notes: Build boss assignments, link them to boss casts, draw positions, share them and send the NSRT note.
+## Author: GN
+## Version: 2.9.7
+## SavedVariables: GNAssignmentsDB
+## OptionalDeps: NorthernSkyRaidTools
+## IconTexture: Interface\Icons\INV_Misc_Note_01
+## AddonCompartmentFunc: GNAssignments_OnCompartmentClick
+
+Libs\LibStub\LibStub.lua
+Libs\CallbackHandler-1.0\CallbackHandler-1.0.lua
+Libs\AceComm-3.0\ChatThrottleLib.lua
+Libs\AceComm-3.0\AceComm-3.0.lua
+
+Core.lua
+Rooms.lua
+Timeline.lua
+Note.lua
+Comm.lua
+Widgets.lua
+Diagram.lua
+BossPage.lua
+TimelinePage.lua
+Cooldowns.lua
+MyJobs.lua
+UI.lua
