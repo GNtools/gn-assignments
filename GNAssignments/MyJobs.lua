@@ -37,14 +37,20 @@ end
 local function fightBoss(enc)
     local db = GNAssignmentsDB
     if not db.data then return end
-    local function has(g)
-        local boss = ns.GetBoss(g, enc)
-        for _, name in ipairs(boss and boss.roster or {}) do if ns.IsMe(name) then return true end end
-        return false
+    -- This character first, then another of my characters; the group on screen when it's a tie.
+    local function score(g)
+        local boss, best = ns.GetBoss(g, enc), 0
+        for _, name in ipairs(boss and boss.roster or {}) do
+            local me = ns.IsMe(name)
+            if me == "exact" then return 2 elseif me then best = 1 end
+        end
+        return best
     end
     local group = db.group or 1
-    if not has(group) then
-        for g in ipairs(db.data.groups) do if has(g) then group = g break end end
+    local best = score(group)
+    for g in ipairs(db.data.groups) do
+        local s = score(g)
+        if s > best then group, best = g, s end
     end
     return (ns.GetBoss(group, enc))
 end
@@ -619,7 +625,7 @@ local function buildOptions()
     y = y + 34
     title("Notices")
     o.spots = button("Tell me when my assignments change", 332, 14, function() put("spots", not get("spots")) end)
-    ns.Tooltip(o.spots, "Assignment changes", "When a plan comes in from someone else: what moved, and a new place that isn't where you usually stand on that boss.")
+    ns.Tooltip(o.spots, "Assignment changes", "When a plan comes in from someone else: what moved in Your jobs, and a new place that isn't where you usually stand on that boss.")
     y = y + 34
     o:SetSize(360, y)
 
@@ -754,12 +760,12 @@ end)
 -- Where I usually stand, and telling me when that changes
 ---------------------------------------------------------------------------
 
--- "Soaks - Group 2" for every row of a box that has me in it.
+-- "Soaks - Group 2" for every row that has me in it and shows in Your jobs.
 local function spotsOf(boss)
     local out, set = {}, {}
     for _, section in ipairs(boss.sections) do
         for _, line in ipairs(section.lines or {}) do
-            for i, name in ipairs(line.names) do
+            for i, name in ipairs(line.job and line.names or {}) do
                 if ns.IsMe(name) then
                     local spot = (section.phase ~= "" and section.phase .. ": " or "") .. section.title
                         .. (line.label and line.label ~= "" and " - " .. line.label or "")
@@ -773,11 +779,17 @@ local function spotsOf(boss)
 end
 ns.SpotsOf = spotsOf
 
+-- Saved variables are shared by all my characters, so each one has its own memory
+-- (db.spots.chars), and in it each boss of each group.
 -- quiet: only remember, as after my own edits.
 function ns.CheckMySpots(quiet)
     local db = GNAssignmentsDB
-    if not db.data then return end
-    db.spots = db.spots or { last = {}, usual = {} }
+    local who = UnitName("player")
+    if not db.data or not who then return end
+    who = who .. "-" .. (GetRealmName and GetRealmName() or "")
+    if not db.spots or not db.spots.chars then db.spots = { chars = {} } end
+    local memory = db.spots.chars[who] or { last = {}, usual = {} }
+    db.spots.chars[who] = memory
     local news, seen = {}, {}
     for _, group in ipairs(db.data.groups) do
         for _, b in ipairs(group.bosses) do
@@ -786,8 +798,9 @@ function ns.CheckMySpots(quiet)
             seen[enc] = true
             if boss then
                 local now, nowSet = spotsOf(boss)
-                local last = db.spots.last[enc]
-                local usual = db.spots.usual[enc] or {}
+                local at = ns.GroupOf(boss) .. "|" .. enc
+                local last = memory.last[at]
+                local usual = memory.usual[at] or {}
                 if last and not quiet and get("spots") then
                     local lastSet, gone, new = {}, {}, {}
                     for _, s in ipairs(last) do lastSet[s] = true if not nowSet[s] then gone[#gone + 1] = s end end
@@ -802,9 +815,9 @@ function ns.CheckMySpots(quiet)
                     end
                     if #lines > 0 then news[#news + 1] = "|cffffd100" .. boss.name .. "|r\n" .. table.concat(lines, "\n") end
                 end
-                db.spots.last[enc] = now
+                memory.last[at] = now
                 for _, s in ipairs(now) do usual[s] = true end
-                db.spots.usual[enc] = usual
+                memory.usual[at] = usual
             end
         end
     end
