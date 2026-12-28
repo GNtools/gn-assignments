@@ -413,17 +413,19 @@ end
 -- Roster panel, used by both tabs
 ---------------------------------------------------------------------------
 
--- "Raid group" entry: which of the raid's groups a player always stands in.
+-- "Raid group" entry: which of the raid's groups a player stands in on this boss.
 local function raidGroupMenu(root, boss, person)
-    local max, groups, where = ns.MaxGroups(), ns.RaidGroups(boss.roster)
-    local now
+    local max, groups, where = ns.MaxGroups(), ns.RaidGroups(boss.roster, boss)
+    local who, now = person.chars[1]
+    if not who then return end
+    local function given() return (ns.GroupSpots(boss)(who)) end
     for _, char in ipairs(person.chars) do now = now or where[ns.Key(char)] end
-    local sub = root:CreateButton("Raid group" .. (now and now <= max and "  |cff9aa4b8" .. now .. "|r" or ""))
+    local sub = root:CreateButton("Raid group on " .. boss.name .. (now and now <= max and "  |cff9aa4b8" .. now .. "|r" or ""))
     for i = 1, max do
-        sub:CreateRadio(("Group %d%s"):format(i, #groups[i] > 0 and ("  |cff9aa4b8%d of 5 on this boss|r"):format(#groups[i]) or ""), function(v) return person.sub == v end,
-            function(v) ns.Change({}, function() person.sub, person.at = v, nil end, true) end, i)
+        sub:CreateRadio(("Group %d%s"):format(i, #groups[i] > 0 and ("  |cff9aa4b8%d of 5 on this boss|r"):format(#groups[i]) or ""), function(v) return given() == v end,
+            function(v) change(boss, function() ns.SetGroupSpot(boss, who, v) end) end, i)
     end
-    sub:CreateRadio("Automatic", function() return person.sub == nil or person.sub > max end, function() ns.Change({}, function() person.sub, person.at = nil, nil end, true) end)
+    sub:CreateRadio("Automatic", function() return (given() or 99) > max end, function() change(boss, function() ns.SetGroupSpot(boss, who) end) end)
 end
 
 -- "Take over from" and "Trade assignments with": only the jobs move.
@@ -537,7 +539,7 @@ local function givePlaces(list, home)
         if person then byPerson[person] = byPerson[person] or m end
     end
     for g = 1, 8 do rows[g] = {} end
-    for g, group in ipairs((ns.RaidGroups(names))) do
+    for g, group in ipairs((ns.RaidGroups(names, boss))) do
         for _, name in ipairs(g <= ns.MaxGroups() and group or {}) do
             local m = byName[ns.Key(name)]
             if not m and ns.Person(name) then m = byPerson[ns.Person(name)] end
@@ -799,20 +801,17 @@ local function toggleAuto()
     ns.Refresh()
 end
 
--- Remembers where everyone stands now.
+-- Remembers where everyone stands now, for the open boss.
 local function takeGroups()
     if not IsInRaid() then return ns.Print("You are not in a raid.") end
     local list = readGroups()
     if not list then return ns.Print("The game doesn't say who is in which group right now. Try again later.") end
-    local n, unknown = 0, {}
-    ns.Change({}, function()
-        for _, m in ipairs(list) do
-            local base = (m.name:gsub("%-.*", ""))
-            local person = ns.Person(base)
-            if person then person.sub, person.at, n = m.sub, m.at, n + 1 else unknown[#unknown + 1] = base end
-        end
-    end, true)
-    ns.Print(("Remembered the raid group of %d players."):format(n) .. (#unknown > 0 and " Not in your player list: " .. table.concat(unknown, ", ") .. "." or ""))
+    local boss = ns.GetBoss()
+    if not boss then return end
+    change(boss, function()
+        for _, m in ipairs(list) do ns.SetGroupSpot(boss, (m.name:gsub("%-.*", "")), m.sub, m.at) end
+    end)
+    ns.Print(("Remembered the raid group of %d players for %s."):format(#list, boss.name))
 end
 
 local function sortMenu(root)
@@ -820,10 +819,22 @@ local function sortMenu(root)
     root:CreateButton("Sort the raid now", function() ns.SortRaid() end)
     root:CreateCheckbox("Sort for the next boss after a kill", function() return GNAssignmentsDB.autoGroups == true end, toggleAuto)
     if not ns.Editing() then return end
+    local boss, group = ns.GetBoss()
+    if not boss then return end
+    root:CreateDivider()
+    root:CreateTitle("Only on " .. boss.name)
     root:CreateButton("Take over the groups as they are now", takeGroups)
-    root:CreateButton("Back to automatic groups", function()
-        ns.Change({}, function() for _, person in ipairs(GNAssignmentsDB.data.players) do person.sub, person.at = nil, nil end end, true)
-    end)
+    root:CreateButton("Back to automatic groups", function() change(boss, function() boss.subs = {} end) end)
+    local others = {}
+    for _, b in ipairs(ns.SeasonBosses(group, ns.SeasonOf(boss))) do if b ~= boss then others[#others + 1] = b end end
+    if #others == 0 then return end
+    local function go(targets)
+        ns.Change(targets, function() for _, b in ipairs(targets) do b.subs = ns.OwnSpots(boss) end end)
+        ns.Print(("Raid groups copied to %d boss(es)."):format(#targets))
+    end
+    local copy = root:CreateButton("Copy these groups to")
+    copy:CreateButton("Every boss", function() go(others) end)
+    for _, b in ipairs(others) do copy:CreateButton(b.name, function() go({ b }) end) end
 end
 
 local function rosterPanel(parent)
@@ -846,7 +857,7 @@ local function rosterPanel(parent)
     f.order.text:SetFontObject("GameFontHighlightSmall")
     local sort = ns.Button(f, "Sort raid", ROSTER - 10, function(self, mouse)
         if mouse == "RightButton" then ns.Menu(self, sortMenu) else ns.SortRaid() end
-    end, "Moves everyone in the raid to the group this boss's roster shows them in, in that order. Needs raid leader or assistant. Right-click to take over the groups as they are now.")
+    end, "Moves everyone in the raid to the group this boss's roster shows them in, in that order. Needs raid leader or assistant. Each boss has its own groups. Right-click to take over the groups as they are now, or to copy these to other bosses.")
     sort:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     sort:SetPoint("BOTTOMLEFT", 5, 5)
     f.sort = sort
@@ -916,7 +927,7 @@ local function drawRoster(f, boss, withTokens)
     -- What is listed: { name }, { head } or { free places in a group }.
     local items, max = {}, ns.MaxGroups()
     if byGroup then
-        for g, names in ipairs((ns.RaidGroups(boss.roster))) do
+        for g, names in ipairs((ns.RaidGroups(boss.roster, boss))) do
             if g <= max or #names > 0 then items[#items + 1] = { head = g <= max and "Group " .. g or ("|cffff6060More than %d players|r"):format(max * 5), group = g } end
             for _, name in ipairs(names) do items[#items + 1] = { name = name, group = g } end
             if g <= max and #names < 5 and ns.Arranging() then items[#items + 1] = { free = 5 - #names, group = g } end

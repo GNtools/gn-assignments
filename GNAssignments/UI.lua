@@ -121,7 +121,7 @@ local function startBlank()
         local fresh = ns.NewBoss(boss.name, boss.enc)
         ns.Change({ boss }, function()
             for k in pairs(boss) do
-                if k ~= "name" and k ~= "enc" and k ~= "season" and k ~= "rev" and k ~= "roster" and k ~= "gone" then boss[k] = nil end
+                if k ~= "name" and k ~= "enc" and k ~= "season" and k ~= "rev" and k ~= "roster" and k ~= "subs" and k ~= "gone" then boss[k] = nil end
             end
             for k, v in pairs(fresh) do if boss[k] == nil then boss[k] = v end end
         end)

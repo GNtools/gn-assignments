@@ -339,6 +339,12 @@ function ns.CleanBoss(sb)
     return {
         name = str(sb.name, 40) or "?", enc = num(sb.enc, 0, BIG), rev = num(sb.rev, 0, BIG * 4) or 1, nextId = num(sb.nextId, 0, BIG) or 0, gone = sb.gone == true or nil, season = num(sb.season, 1, 50),
         roster = names(sb.roster, 60),
+        -- This boss's own raid groups: player, group, place in it. Without it: the ones
+        -- in the player list, which were the same for every boss before 3.0.2.
+        subs = type(sb.subs) == "table" and list(sb.subs, 150, function(e)
+            local n, g, at = type(e) == "table" and str(e.n, 60), type(e) == "table" and num(e.g, 1, 8), type(e) == "table" and num(e.at, 1, 5)
+            if n and n ~= "" and g then return { n = n, g = math.floor(g), at = at and math.floor(at) or nil } end
+        end) or nil,
         segments = type(sb.segments) == "table" and #sb.segments > 0 and list(sb.segments, 40, function(v) return str(v, 40) end) or nil,
         starts = cleanStarts(sb.starts),
         extra = type(sb.extra) == "string" and sb.extra:sub(1, 8000):gsub("[^\n%C]", "") or "",
@@ -572,7 +578,7 @@ local function giveParts(from, to, parts)
         to.phases = from.phases or to.phases
     end
     if parts.roster and #from.roster > 0 then
-        to.roster = from.roster
+        to.roster, to.subs = from.roster, from.subs
         got = true
     end
     if got and not from.gone then to.gone = nil end
@@ -946,13 +952,50 @@ end
 -- Raid groups: 4 in Mythic (20 players), 6 in Heroic (30).
 function ns.MaxGroups() return GNAssignmentsDB.data.difficulty == "Heroic" and 6 or 4 end
 
+-- The raid groups given on a boss: a function, name -> group, place.
+function ns.GroupSpots(boss)
+    if not (boss and boss.subs) then
+        return function(name)
+            local person = ns.Person(name)
+            if person then return person.sub, person.at end
+        end
+    end
+    local spots = {}
+    for _, e in ipairs(boss.subs) do spots[ns.Person(e.n) or key(e.n)] = e end
+    return function(name)
+        local e = spots[ns.Person(name) or key(name)]
+        if e then return e.g, e.at end
+    end
+end
+
+-- A boss starts with the groups that were the same everywhere. As a list of its own.
+function ns.OwnSpots(boss)
+    if boss.subs then return CopyTable(boss.subs) end
+    local out = {}
+    for _, person in ipairs(GNAssignmentsDB.data.players) do
+        if person.sub and person.chars[1] then out[#out + 1] = { n = person.chars[1], g = person.sub, at = person.at } end
+    end
+    return out
+end
+
+-- Gives a player a group (and place) on one boss, or none. Inside ns.Change.
+function ns.SetGroupSpot(boss, name, g, at)
+    boss.subs = ns.OwnSpots(boss)
+    local who = ns.Person(name) or key(name)
+    for i = #boss.subs, 1, -1 do
+        local n = boss.subs[i].n
+        if (ns.Person(n) or key(n)) == who then table.remove(boss.subs, i) end
+    end
+    if g then table.insert(boss.subs, { n = name, g = g, at = at or nil }) end
+end
+
 -- Puts names into raid groups of five. Whoever was given a group stands there,
 -- the others fill the free places in role order: tanks, melee, ranged, healers.
--- The same goes for the places in a group: person.at, the others in role order.
+-- The same goes for the places in a group. boss: whose groups, see ns.GroupSpots.
 -- Returns the groups, with whoever doesn't fit in one more at the end, and the
 -- group of each name by its key.
-function ns.RaidGroups(names)
-    local max = ns.MaxGroups()
+function ns.RaidGroups(names, boss)
+    local max, spot = ns.MaxGroups(), ns.GroupSpots(boss)
     local groups, where, rest = {}, {}, {}
     for g = 1, max + 1 do groups[g] = {} end
     local sorted = ns.Sorted(names)
@@ -961,8 +1004,7 @@ function ns.RaidGroups(names)
         where[key(name)] = g
     end
     for _, name in ipairs(sorted) do
-        local person = ns.Person(name)
-        local g = person and person.sub
+        local g = spot(name)
         if g and g <= max and #groups[g] < 5 then put(name, g) else rest[#rest + 1] = name end
     end
     local g = 1
@@ -975,8 +1017,7 @@ function ns.RaidGroups(names)
         if i <= max then
             local place, free = {}, {}
             for _, name in ipairs(list) do
-                local person = ns.Person(name)
-                local at = person and person.at
+                local _, at = spot(name)
                 if at and not place[at] then place[at] = name else free[#free + 1] = name end
             end
             list = {}
@@ -990,9 +1031,9 @@ function ns.RaidGroups(names)
     return groups, where
 end
 
--- Moves a player to a raid group, or trades places with `other`, also inside a group.
+-- Moves a player to a raid group on this boss, or trades places with `other`, also inside a group.
 function ns.MoveToGroup(boss, name, g, other)
-    local groups, where = ns.RaidGroups(boss.roster)
+    local groups, where = ns.RaidGroups(boss.roster, boss)
     local max, from = ns.MaxGroups(), where[key(name)]
     if not from or other == name or from == g and (not other or g > max) then return end
     local place = {}
@@ -1001,21 +1042,17 @@ function ns.MoveToGroup(boss, name, g, other)
         if g <= max then ns.Print(("Group %d is full. Drop on a player to trade places."):format(g)) end
         return
     end
-    ns.Change({}, function()
+    local spot = ns.GroupSpots(boss)
+    ns.Change({ boss }, function()
         local function set(who, sub, at)
-            if not ns.Person(who) then
-                ns.AddCharacter(who, nil, ns.GuessRole(who))
-                ns.RebuildNames()
-            end
-            local person = ns.Person(who)
-            person.sub = sub <= max and sub or nil
-            person.at = sub <= max and (at or person.at and place[who]) or nil
+            local _, had = spot(who)
+            ns.SetGroupSpot(boss, who, sub <= max and sub or nil, at or had and place[who])
         end
         -- Places given earlier, maybe for another roster, become the ones on screen.
         for _, i in ipairs({ from, g }) do
             for _, who in ipairs(i <= max and groups[i] or {}) do
-                local person = ns.Person(who)
-                if person and person.at then person.at = place[who] end
+                local sub, at = spot(who)
+                if at then ns.SetGroupSpot(boss, who, sub, place[who]) end
             end
         end
         -- A trade leaves the others where they are by itself. Anything else would
@@ -1025,7 +1062,7 @@ function ns.MoveToGroup(boss, name, g, other)
         end
         set(name, g, other and place[other] or #groups[g] + 1)
         if other then set(other, from, place[name]) end
-    end, true)
+    end)
 end
 
 -- { { role, label, people = { person, ... } }, ... }
@@ -1267,6 +1304,12 @@ function ns.SwapOnBoss(boss, out, in_, how)
     if not trade and not how then
         for i, name in ipairs(boss.roster) do
             if key(name) == outKey then boss.roster[i] = in_ count = count + 1 end
+        end
+        -- The new one also stands where the old one stood.
+        if boss.subs then
+            local g, at = ns.GroupSpots(boss)(out)
+            ns.SetGroupSpot(boss, out)
+            ns.SetGroupSpot(boss, in_, g, at)
         end
     end
 
