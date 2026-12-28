@@ -10,7 +10,7 @@ const GRID = 24, GAP = 8, ROWH = 22;
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
 const copy = v => JSON.parse(JSON.stringify(v));
-const VERSION = "3.0.1"; // the addon version this page matches
+const VERSION = "3.0.2"; // the addon version this page matches
 const now = () => Math.floor(Date.now() / 1000);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const mem = {
@@ -77,6 +77,7 @@ function tidy(p) {
       if (b.rows) b.rows = list(b.rows).map(q => ({ name: String(q.name), spells: list(q.spells) }));
       b.extra = typeof b.extra === "string" ? b.extra : "";
       b.roster = b.roster.map(String);
+      if (b.subs) b.subs = list(b.subs).filter(e => e && e.n && +e.g >= 1 && +e.g <= 8).map(e => ({ n: String(e.n), g: Math.floor(+e.g), ...(+e.at >= 1 && +e.at <= 5 ? { at: Math.floor(+e.at) } : {}) }));
       for (const s of b.sections) {
         s.title = String(s.title ?? ""); s.phase = String(s.phase ?? "");
         if (s.type === "diagram" || s.pic) { s.pic ||= { bg: "dark", h: 600 }; s.pic.objs = list(s.pic.objs); }
@@ -645,7 +646,7 @@ function swapOnBoss(b, out, inn, how) {
   const is = (t, k, p) => key(t) === k || p?.nick && key(t) === p.nick.toLowerCase() && !chars.has(key(t));
   const conv = t => { const to = is(t, ok, op) ? inn : trade && is(t, ik, ip) ? out : null; if (!to) return t; n++; return base(t)[1] ? to : nm(to); };
   for (const s of b.sections) { for (const l of s.lines || []) { l.names = l.names.map(conv); const k = n; for (const f of l.fol || []) if (f.name) f.name = conv(f.name); n = k; } for (const o of s.pic?.objs || []) if (o.k === "player" && o.text) o.text = conv(o.text); }
-  if (!trade && !how) b.roster = b.roster.map(x => key(x) === ok ? (n++, inn) : x);
+  if (!trade && !how) { b.roster = b.roster.map(x => key(x) === ok ? (n++, inn) : x); if (b.subs) { const { g, at } = groupSpots(b)(out); setSpot(b, out); setSpot(b, inn, g, at); } }
   return n;
 }
 function swapDialog(out) {
@@ -695,40 +696,50 @@ const foldBtn = k => `<button class="fold" data-a="fold" data-k="${esc(k)}" titl
 // Raid groups: 4 in Mythic (20 players), 6 in Heroic (30). Whoever was given a group stands there, the others fill
 // the free places in role order. The last list is whoever doesn't fit. The game sorts the raid the same way.
 const maxGroups = () => plan.data.difficulty === "Heroic" ? 6 : 4;
-function raidGroups(names) {
-  const max = maxGroups(), groups = Array.from({ length: max + 1 }, () => []), rest = [], where = new Map();
-  for (const n of sorted(names)) { const g = person(n)?.sub; g && g <= max && groups[g - 1].length < 5 ? groups[g - 1].push(n) : rest.push(n); }
+// Each boss has its own (b.subs: { n, g, at }). Without it: the ones in the player list, the same everywhere before 3.0.2.
+const who1 = n => person(n) || key(n);
+function groupSpots(b) {
+  if (!b?.subs) return n => { const p = person(n); return p?.sub ? { g: p.sub, at: p.at } : {}; };
+  const m = new Map(b.subs.map(e => [who1(e.n), e])); return n => m.get(who1(n)) || {};
+}
+const ownSpots = b => b.subs ? copy(b.subs) : plan.data.players.filter(p => p.sub && p.chars[0]).map(p => ({ n: p.chars[0], g: p.sub, ...(p.at ? { at: p.at } : {}) }));
+function setSpot(b, n, g, at) { b.subs = ownSpots(b).filter(e => who1(e.n) !== who1(n)); if (g) b.subs.push({ n, g, ...(at ? { at } : {}) }); }
+function raidGroups(names, b) {
+  const spot = groupSpots(b), max = maxGroups(), groups = Array.from({ length: max + 1 }, () => []), rest = [], where = new Map();
+  for (const n of sorted(names)) { const g = spot(n).g; g && g <= max && groups[g - 1].length < 5 ? groups[g - 1].push(n) : rest.push(n); }
   let i = 0; for (const n of rest) { while (i < max && groups[i].length >= 5) i++; groups[i].push(n); }
   groups.forEach((l, i) => {
     l.forEach(n => where.set(key(n), i + 1)); l = groups[i] = sorted(l); if (i === max) return;
     // Places in a group work the same way: the ones given, then role order.
-    const place = [], free = []; for (const n of l) { const at = person(n)?.at; at && !place[at - 1] ? place[at - 1] = n : free.push(n); }
+    const place = [], free = []; for (const n of l) { const at = spot(n).at; at && !place[at - 1] ? place[at - 1] = n : free.push(n); }
     groups[i] = [0, 1, 2, 3, 4].map(k => place[k] || free.shift()).filter(Boolean);
   });
   return { groups, where };
 }
 function moveToGroup(b, n, g, other) {
-  const max = maxGroups(), { groups, where } = raidGroups(b.roster), from = where.get(key(n));
+  const max = maxGroups(), { groups, where } = raidGroups(b.roster, b), from = where.get(key(n));
   if (!from || other === n || from === g && (!other || g > max) || !other && (g > max || groups[g - 1].length >= 5)) return;
   const place = new Map(groups.flatMap(l => l.map((who, i) => [who, i + 1])));
-  pchange(() => {
-    const set = (who, sub, at) => { let p = person(who); if (!p) { plan.data.players.push(p = { role: "range", chars: [who] }); } if (sub <= max) p.sub = sub; else delete p.sub; at = sub <= max && (at || p.at && place.get(who)); if (at) p.at = at; else delete p.at; };
+  const spot = groupSpots(b);
+  change(() => {
+    const set = (who, sub, at) => setSpot(b, who, sub <= max ? sub : 0, at || spot(who).at && place.get(who));
     // Places given earlier, maybe for another roster, become the ones on screen.
-    for (const i of new Set([from, g])) if (i <= max) for (const who of groups[i - 1]) { const p = person(who); if (p?.at) p.at = place.get(who); }
+    for (const i of new Set([from, g])) if (i <= max) for (const who of groups[i - 1]) { const s = spot(who); if (s.at) setSpot(b, who, s.g, place.get(who)); }
     // A trade leaves the others where they are by itself. Anything else would let them move up.
     if (!other || from > max || g > max) groups.slice(0, max).forEach((l, i) => l.forEach(who => set(who, i + 1)));
     const to = other ? place.get(other) : groups[g - 1].length + 1; set(n, g, to); if (other) set(other, from, place.get(n));
-  });
+  }, [b]);
 }
 function raidGroupSub(b, p) {
-  const max = maxGroups(), { groups, where } = raidGroups(b?.roster || []), now = p.chars.map(c => where.get(key(c))).find(Boolean);
-  return SUB("Raid group" + (now && now <= max ? ` <span class="dim">${now}</span>` : ""), () => [...groups.slice(0, max).map((l, i) => RAD(`Group ${i + 1}${l.length ? ` <span class="dim">${l.length} of 5 on this boss</span>` : ""}`, () => p.sub === i + 1, () => pchange(() => { p.sub = i + 1; delete p.at; }))), RAD("Automatic", () => !p.sub || p.sub > max, () => pchange(() => { delete p.sub; delete p.at; }))]);
+  const max = maxGroups(), { groups, where } = raidGroups(b?.roster || [], b), now = p.chars.map(c => where.get(key(c))).find(Boolean), c = p.chars[0], given = () => groupSpots(b)(c).g;
+  if (!b || !c) return false;
+  return SUB("Raid group on " + esc(b.name) + (now && now <= max ? ` <span class="dim">${now}</span>` : ""), () => [...groups.slice(0, max).map((l, i) => RAD(`Group ${i + 1}${l.length ? ` <span class="dim">${l.length} of 5 on this boss</span>` : ""}`, () => given() === i + 1, () => change(() => setSpot(b, c, i + 1), [b]))), RAD("Automatic", () => !given() || given() > max, () => change(() => setSpot(b, c), [b]))]);
 }
 function rosterPanel(b, tokens) {
   const jobs = new Map(); for (const s of b.sections) for (const l of s.lines || []) for (const k of new Set(l.names.map(key))) jobs.set(k, (jobs.get(k) || 0) + 1);
   const on = new Set(tokens && edit ? (selRow(b).l?.names || []).map(key) : []), by = mem.get("bygroup"); let last;
   const item = (n, gap) => `<div class="rp${on.has(key(n)) ? " on" : ""}${gap ? " gap" : ""}" data-a="pick" data-m="rp" data-n="${esc(n)}">${cname(n)}${isToken(n) ? "" : jobs.get(key(n)) ? `<i>${jobs.get(key(n))}</i>` : `<i class="no">no job</i>`}</div>`;
-  return `<div class="rost"><div class="gold">Roster (${b.roster.length})<button data-a="bygroup" title="Lists the players by role or by raid group.">${by ? "By group" : "By role"}</button></div><div class="l">${by ? raidGroups(b.roster).groups.map((ns, i) => i < maxGroups() || ns.length ? `<div class="grp" data-g="${i + 1}"><div class="gh">${i < maxGroups() ? "Group " + (i + 1) : `<span style="color:#ff6060">More than ${maxGroups() * 5} players</span>`}</div>${ns.map(n => item(n)).join("")}${edit && i < maxGroups() && ns.length < 5 ? `<div class="rp free">${5 - ns.length} free</div>` : ""}</div>` : "").join("") : sorted(b.roster).map(n => { const r = Math.floor((order.get(key(n)) ?? 9e6) / 1000), g = last != null && r !== last; last = r; return item(n, g); }).join("")}${tokens ? TOKENS.map((t, i) => item(t, !i)).join("") : ""}</div>${edit ? `<div class="b"><button data-a="addto">+ Player</button><button data-a="copyroster">Copy to...</button></div>` : ""}</div>`;
+  return `<div class="rost"><div class="gold">Roster (${b.roster.length})<button data-a="bygroup" title="Lists the players by role or by raid group.">${by ? "By group" : "By role"}</button></div><div class="l">${by ? raidGroups(b.roster, b).groups.map((ns, i) => i < maxGroups() || ns.length ? `<div class="grp" data-g="${i + 1}"><div class="gh">${i < maxGroups() ? "Group " + (i + 1) : `<span style="color:#ff6060">More than ${maxGroups() * 5} players</span>`}</div>${ns.map(n => item(n)).join("")}${edit && i < maxGroups() && ns.length < 5 ? `<div class="rp free">${5 - ns.length} free</div>` : ""}</div>` : "").join("") : sorted(b.roster).map(n => { const r = Math.floor((order.get(key(n)) ?? 9e6) / 1000), g = last != null && r !== last; last = r; return item(n, g); }).join("")}${tokens ? TOKENS.map((t, i) => item(t, !i)).join("") : ""}</div>${edit ? `<div class="b"><button data-a="addto">+ Player</button><button data-a="copyroster">Copy to...</button></div>` : ""}</div>`;
 }
 
 /* ------------------------------------------------------------------ Assignments tab */
@@ -1321,7 +1332,7 @@ function giveParts(from, to, parts) {
   if (parts.assign && (from.sections.length || from.extra)) { take("sections", "segments", "starts", "extra"); to.nextId = Math.max(to.nextId || 0, from.nextId || 0); got = true; }
   if (parts.group && (from.events.length || from.rows?.length)) { take("events", "rows"); got = true; }
   if (got) { for (const c of from.custom) if (!to.custom.some(x => same(x, c))) to.custom.push(c); if (from.phases) to.phases = from.phases; }
-  if (parts.roster && from.roster.length) { to.roster = from.roster; got = true; }
+  if (parts.roster && from.roster.length) { take("roster", "subs"); got = true; }
   if (got && !from.gone) delete to.gone;
   return got;
 }
