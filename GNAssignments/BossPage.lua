@@ -832,6 +832,13 @@ local function sortMenu(root)
         ns.Change(targets, function() for _, b in ipairs(targets) do b.subs = ns.OwnSpots(boss) end end)
         ns.Print(("Raid groups copied to %d boss(es)."):format(#targets))
     end
+    local from = root:CreateButton("Copy groups from")
+    for _, b in ipairs(others) do
+        from:CreateButton(b.name, function()
+            change(boss, function() boss.subs = ns.OwnSpots(b) end)
+            ns.Print(("%s now has the raid groups of %s."):format(boss.name, b.name))
+        end)
+    end
     local copy = root:CreateButton("Copy these groups to")
     copy:CreateButton("Every boss", function() go(others) end)
     for _, b in ipairs(others) do copy:CreateButton(b.name, function() go({ b }) end) end
@@ -857,7 +864,7 @@ local function rosterPanel(parent)
     f.order.text:SetFontObject("GameFontHighlightSmall")
     local sort = ns.Button(f, "Sort raid", ROSTER - 10, function(self, mouse)
         if mouse == "RightButton" then ns.Menu(self, sortMenu) else ns.SortRaid() end
-    end, "Moves everyone in the raid to the group this boss's roster shows them in, in that order. Needs raid leader or assistant. Each boss has its own groups. Right-click to take over the groups as they are now, or to copy these to other bosses.")
+    end, "Moves everyone in the raid to the group this boss's roster shows them in, in that order. Needs raid leader or assistant. Each boss has its own groups. Right-click to take over the groups as they are now, or to copy groups from or to another boss.")
     sort:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     sort:SetPoint("BOTTOMLEFT", 5, 5)
     f.sort = sort
